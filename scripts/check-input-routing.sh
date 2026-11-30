@@ -17,9 +17,10 @@ fi
 cd "$ROOT"
 swiftc Tests/NativeInputRouting/Support.swift \
     Sources/iPhoneUse/Localization/AppLanguage.swift Sources/iPhoneUse/Localization/StringsAPI.swift \
-    Sources/iPhoneUse/Localization/StringsUSBControl.swift Sources/iPhoneUse/UI/ControlUSBPresentation.swift \
+    Sources/iPhoneUse/Localization/StringsUSBControl.swift Sources/iPhoneUse/Localization/StringsWorkbench.swift \
+    Sources/iPhoneUse/UI/ControlUSBPresentation.swift \
     Sources/iPhoneUse/Bluetooth/HIDReports.swift Sources/iPhoneUse/Bluetooth/HIDConnectionState.swift \
-    Sources/iPhoneUse/Devices/RelativePointerScreenMatcher.swift \
+    Sources/iPhoneUse/Devices/DevicePairing.swift Sources/iPhoneUse/Devices/RelativePointerScreenMatcher.swift \
     Sources/iPhoneUse/Input/LegacyPointer/RelativePointerCalibration.swift \
     Sources/iPhoneUse/Input/LegacyPointer/PointerMotionObservation.swift \
     Sources/iPhoneUse/Input/LegacyPointer/AutomaticPointerCalibration.swift \
