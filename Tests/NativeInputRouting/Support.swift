@@ -163,6 +163,9 @@ final class DeviceRegistry {
         lock.withLock { inputs[device.id] = unreleased }
         return unreleased.isEmpty
     }
+    // This routing fixture deliberately does not run production device matching.
+    // Keep the production USBInputController callback surface available to its build.
+    func bluetoothRouteDidChange(_ id: String, retry: Bool) {}
 }
 
 // This broker never opens an Apple framework/socket. The real worker loop and

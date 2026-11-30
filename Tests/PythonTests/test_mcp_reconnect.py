@@ -124,7 +124,9 @@ class ReconnectTests(unittest.TestCase):
         result = client.call([sys.executable, "-B", str(self.server), "stall_write", str(self.log)],
                              "type_text", {"text": "x" * 2_000_000}, timeout=0.2)
         self.assertFalse(result["ok"])
-        self.assertIn("Timed out sending", result["error"])
+        # Pipe capacity varies across macOS runners: the bounded deadline may
+        # expire during the write or immediately afterward while waiting for a reply.
+        self.assertIn(result["error"], ("Timed out sending MCP request", "Timed out waiting for MCP response"))
         self.assertTrue(result["may_have_executed"])
 
     def test_parallel_connections_have_unique_screenshots_and_independent_failures(self):
