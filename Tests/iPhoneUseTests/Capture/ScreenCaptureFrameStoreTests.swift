@@ -133,7 +133,9 @@ final class ScreenCaptureFrameStoreTests: XCTestCase {
         let lifecycle = CaptureSourceLifecycle(session: session, frames: store, queue: queue)
 
         XCTAssertTrue(lifecycle.restart())
-        wait(for: [enteredStart], timeout: 1.0)
+        // Session starts are globally throttled by one second; allow that settle
+        // window plus CI queue scheduling before treating a missing start as a failure.
+        wait(for: [enteredStart], timeout: 3.0)
 
         let stopCompleted = expectation(description: "stopAndWait completed")
         DispatchQueue.global().async {
@@ -172,7 +174,8 @@ final class ScreenCaptureFrameStoreTests: XCTestCase {
         let lifecycle = CaptureSourceLifecycle(session: session, frames: store, queue: queue)
 
         lifecycle.start()
-        wait(for: [enteredStart], timeout: 1.0)
+        // This shares the process-wide session-start throttle with other tests.
+        wait(for: [enteredStart], timeout: 3.0)
 
         let started = ProcessInfo.processInfo.systemUptime
         let drained = lifecycle.stopAndWait(timeout: 0.03)
