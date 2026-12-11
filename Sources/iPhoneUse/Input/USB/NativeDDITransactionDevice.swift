@@ -7,11 +7,9 @@ struct NativeDDITransactionDevice: DDITransactionDevice {
         try NativeDDIInspection.inspect(physicalID: physicalID)
     }
     func unmount(physicalID: String) throws {
-        try NativeDDIInspection.validateMutationFramework()
         try unmount(physicalID: physicalID, check: { _, _ in })
     }
     func unmountForSetup(physicalID: String, check: (NativeDDIInspection.Report) throws -> Void) throws {
-        try NativeDDIInspection.validateMutationFramework()
         try unmount(physicalID: physicalID) { library, report in
             guard dlsym(library, "AMDeviceMountPersonalizedBundle") != nil else {
                 throw DDIManagementError("Native personalized DDI mount unavailable; no uninstall")
@@ -29,13 +27,11 @@ struct NativeDDITransactionDevice: DDITransactionDevice {
         }
     }
     func mount(physicalID: String, bundle: URL) throws {
-        try NativeDDIInspection.validateMutationFramework()
         try mount(physicalID: physicalID, bundle: bundle) { _ in true }
     }
     /// The caller can reject a mount using the exact-device pre-mutation readback.
     func mount(physicalID: String, bundle: URL,
                shouldMount: (NativeDDIInspection.Report) throws -> Bool) throws {
-        try NativeDDIInspection.validateMutationFramework()
         try NativeDDIInspection.withDevice(physicalID: physicalID) { library, device, report in
             guard try shouldMount(report) else { return }
             typealias Mount = @convention(c) (UnsafeRawPointer, CFURL, CFString, CFDictionary, UnsafeMutablePointer<Unmanaged<CFError>?>) -> Int32

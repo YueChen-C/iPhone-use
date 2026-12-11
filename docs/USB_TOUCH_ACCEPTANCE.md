@@ -9,10 +9,11 @@ been consolidated here; injected fixtures and hardware observations remain disti
 ## Tested configuration
 
 - arm64 macOS; native Swift application and its own isolated USB worker.
-- Verified host pairs: macOS 26 CoreDevice `397.24` + MobileDevice
+- Hardware-tested host examples: macOS 26 CoreDevice `397.24` + MobileDevice
   `1827.100.17.100.1`; macOS 27.0 CoreDevice `651.13.5` + MobileDevice
-  `1860.2.5.100.2` (the `actionIdentifier` broker dialect). Unlisted host
-  versions remain refused rather than guessed.
+  `1860.2.5.100.2` (the `actionIdentifier` broker dialect). CoreDevice request
+  dialect follows the device snapshot; MobileDevice build is diagnostic. These
+  observations are test evidence, not a host-version allowlist.
 - iPhone 12, iOS `26.5` / `23F77`, DDI `27B52` / CoreDevice `651.32`, active
   portrait `1170 × 2532`. Other combinations are not accepted by this record.
 - Bluetooth manager disabled, no connected BLE hosts; explicit target USB route.

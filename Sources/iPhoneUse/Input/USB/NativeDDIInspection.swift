@@ -1,30 +1,11 @@
 import Darwin
 import Foundation
 
-/// Apple-installed, version-pinned adapter. Inspection remains read-only;
-/// transaction mutations use the same exact-device binding in a local CLI.
+/// Runtime-capability-based adapter for the Apple-installed MobileDevice
+/// framework. Host build versions are reported for diagnostics only. Each
+/// operation resolves the symbols it needs, validates the exact-device reply,
+/// and mounted-image operations validate the returned data shape.
 enum NativeDDIInspection {
-    /// Private MobileDevice framework versions whose ABI was independently
-    /// verified for mounted-image inspection. macOS 26 shipped `1827.100.17.100.1`;
-    /// macOS 27.0 ships `1860.2.5.100.2` (same subscribe, connect, pairing,
-    /// `AMDeviceCopyValue` and mounted-image reply shapes). Any other version
-    /// still fails closed instead of guessing at an unverified private ABI.
-    static let supportedFrameworkVersions: Set<String> = [
-        "1827.100.17.100.1",
-        "1860.2.5.100.2",
-    ]
-    /// Mutation (mount/unmount) ABI. macOS 26 `1827.100.17.100.1` was verified
-    /// earlier. macOS 27 `1860.2.5.100.2` was hardware-verified on 2026-12-11 with
-    /// a full replace of the personalized image: unmount the auto-mounted
-    /// 27A9275 / 651.13.5, mount the pinned 27B52 / 651.32, independent readback,
-    /// HID readiness, and a second run reporting `alreadyInstalled`.
-    static let supportedMutationFrameworkVersions: Set<String> = [
-        "1827.100.17.100.1",
-        "1860.2.5.100.2",
-    ]
-    /// Version this build records as its compatibility baseline. Reports carry
-    /// the installed version; transactions accept any listed version.
-    static let frameworkVersion = "1860.2.5.100.2"
     static let frameworkPath = "/Library/Apple/System/Library/PrivateFrameworks/MobileDevice.framework"
     struct MountedImage: Codable, Equatable {
         let mountPath: String
@@ -92,29 +73,6 @@ enum NativeDDIInspection {
         }
     }
 
-    static func validateFramework() throws {
-        #if !arch(arm64)
-        throw DDIManagementError("Native DDI ABI has only been verified on arm64")
-        #else
-        guard let version = Bundle(path: frameworkPath)?.infoDictionary?["CFBundleVersion"] as? String,
-              supportedFrameworkVersions.contains(version) else {
-            let installed = Bundle(path: frameworkPath)?.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
-            throw DDIManagementError("Native DDI ABI is not verified for installed MobileDevice\(installed)")
-        }
-        #endif
-    }
-
-    static func validateMutationFramework() throws {
-        try validateFramework()
-        guard let version = installedFrameworkVersion(),
-              supportedMutationFrameworkVersions.contains(version) else {
-            let installed = installedFrameworkVersion() ?? "unknown"
-            throw DDIManagementError(
-                "Native DDI mount/unmount ABI is not verified for installed MobileDevice\(installed); "
-                    + "read-only inspection remains available")
-        }
-    }
-
     static func installedFrameworkVersion() -> String? {
         Bundle(path: frameworkPath)?.infoDictionary?["CFBundleVersion"] as? String
     }
@@ -144,8 +102,7 @@ enum NativeDDIInspection {
     }
 
     static func withDevice<T>(physicalID: String, _ body: (UnsafeMutableRawPointer, UnsafeRawPointer, Report) throws -> T) throws -> T {
-        try validateFramework()
-        let installedFrameworkVersion = installedFrameworkVersion() ?? "unknown"
+        let hostFrameworkVersion = installedFrameworkVersion() ?? "unknown"
         return try withTrustedUSBDevice(physicalID: physicalID, read: { value in
             try (value("ProductType"), value("ProductVersion"), value("BuildVersion"))
         }) { library, device, udid, metadata in
@@ -156,7 +113,7 @@ enum NativeDDIInspection {
             try check(code, "DDI mounted image inspection")
             let images = try mountedImages(object)
             let report = Report(physicalID: udid, productType: product, productVersion: version,
-                                productBuild: build, mountedImages: images, frameworkVersion: installedFrameworkVersion)
+                                productBuild: build, mountedImages: images, frameworkVersion: hostFrameworkVersion)
             return try body(library, device, report)
         }
     }

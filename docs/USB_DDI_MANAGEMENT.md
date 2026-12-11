@@ -97,14 +97,18 @@ plan hash, and `statusArguments` / `restoreArguments` arrays. Both
 and sources, close owners cleanly, and explicitly authorize restoration separately.
 Never delete the pending file to make input start.
 
-`inspect` uses the Apple-installed MobileDevice framework, limited to the verified
-arm64 ABI at versions `1827.100.17.100.1` (macOS 26) and `1860.2.5.100.2` (macOS 27.0);
-any other version is refused rather than guessed. Mount and unmount was
-hardware-verified on both listed versions: on macOS 27 (2026-12-11) the setup flow
-unmounted the host's auto-mounted image, mounted the pinned `27B52` / `651.32` image,
-verified the independent readback and HID readiness, and a second run reported
-`alreadyInstalled`. Unlisted framework versions still refuse mutation instead of
-guessing at an unverified ABI. It selects exactly one
+`inspect` uses the Apple-installed MobileDevice framework on arm64. Compatibility
+is determined at runtime: the required device-list/session symbols must be present,
+the exact trusted USB device must return valid product/build metadata, and the
+mounted-image query must return a valid reply. The installed framework build is
+reported for diagnostics; it is not an allowlist. Mount and unmount were hardware-
+verified on macOS 26 (`1827.100.17.100.1`) and macOS 27.0
+(`1860.2.5.100.2`). On macOS 27 (2026-12-11), setup unmounted the host's
+auto-mounted image, mounted the pinned `27B52` / `651.32` image, and verified the
+readback and HID readiness; a second run reported `alreadyInstalled`. Mutation
+requires the corresponding operation symbol and a successful independent readback.
+An unsupported or malformed reply fails closed; the isolated operation deadline
+and recovery barrier handle an interrupted private-framework call. It selects exactly one
 already-trusted USB device by its full physical UDID, reads product/build information
 and mounted-image metadata, and exits. It does not pair a device, acquire a touch
 usage assertion, prepare input, or change the mounted image. Names, prefixes,
@@ -237,8 +241,9 @@ restoreAuthorized -> restoreUnmounting -> restoreUnmounted -> restoring
                   -> restoreMounted -> restored
 ```
 
-Native calls use only the version-pinned Apple framework. Unmount and mount are
-independently checked through fresh mounted metadata; a zero return alone cannot
+Native calls use the Apple-installed framework and check operation symbols plus
+fresh mounted metadata at runtime. Host build strings are diagnostics only. Unmount
+and mount are independently checked through fresh mounted metadata; a zero return alone cannot
 clear the pending barrier. Error/timeout/crash leaves its actual last attempted
 phase available through `status`; no automatic restore, contact replay or input
 restart occurs. The fixed `~/Library/Application Support/iPhoneUse/DDIControl/`

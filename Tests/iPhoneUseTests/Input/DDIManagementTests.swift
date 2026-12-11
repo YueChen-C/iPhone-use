@@ -31,7 +31,7 @@ final class DDIManagementTests: XCTestCase {
     private func phone(_ images: [NativeDDIInspection.MountedImage] = [], build: String? = nil) -> NativeDDIInspection.Report {
         .init(physicalID: target.physicalID, productType: product, productVersion: target.productVersion,
               productBuild: build ?? target.productBuild, mountedImages: images,
-              frameworkVersion: NativeDDIInspection.frameworkVersion)
+              frameworkVersion: "fixture-host-build")
     }
 
     private var installedImage: NativeDDIInspection.MountedImage {
@@ -275,22 +275,6 @@ final class DDIManagementTests: XCTestCase {
         let fifo = root.appendingPathComponent("pipe")
         XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
         XCTAssertThrowsError(try DDILocalFile.metadata(root: root, path: "pipe"))
-    }
-    func testVerifiedMobileDeviceVersionsIncludeTheMacOS27Framework() throws {
-        // Verified on macOS 26 (1827.100.17.100.1) and macOS 27
-        // (1860.2.5.100.2); the compact and 40-hex identities above never
-        // bypass this host gate.
-        XCTAssertTrue(NativeDDIInspection.supportedFrameworkVersions.contains("1827.100.17.100.1"))
-        XCTAssertTrue(NativeDDIInspection.supportedFrameworkVersions.contains("1860.2.5.100.2"))
-        XCTAssertEqual(NativeDDIInspection.supportedFrameworkVersions.count, 2)
-        // Both read-only inspection and mount/unmount are hardware-verified on
-        // macOS 27 (2026-12-11 personalized-image replace + readback + HID).
-        XCTAssertEqual(NativeDDIInspection.supportedMutationFrameworkVersions,
-                       ["1827.100.17.100.1", "1860.2.5.100.2"])
-        if let installed = NativeDDIInspection.installedFrameworkVersion() {
-            XCTAssertTrue(NativeDDIInspection.supportedFrameworkVersions.contains(installed),
-                          "This host's MobileDevice \(installed) must be explicitly verified")
-        }
     }
     func testMirrorSourceNeedsPinnedRevisionAndCannotClaimAppleProvenance() throws {
         XCTAssertThrowsError(try receipt(revision: "main").validate())

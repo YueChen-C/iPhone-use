@@ -239,8 +239,7 @@ enum DDITransaction {
         guard let planUDID = NativeDDIInspection.canonicalUDID(plan.physicalID),
               NativeDDIInspection.canonicalUDID(report.physicalID) == planUDID,
               report.productType == plan.productType,
-              report.productVersion == plan.productVersion, report.productBuild == plan.productBuild,
-              NativeDDIInspection.supportedFrameworkVersions.contains(report.frameworkVersion) else {
+              report.productVersion == plan.productVersion, report.productBuild == plan.productBuild else {
             throw DDIManagementError("DDI physical device/OS/host changed; no fallback")
         }
     }

@@ -159,7 +159,7 @@ final class FileDevice: DDITransactionDevice {
         return .init(physicalID: value.physicalID, productType: "iPhone13,2", productVersion: "26.5", productBuild: "23F77",
             mountedImages: value.build.map { [.init(mountPath: "/System/Developer", isMounted: true,
                 imageType: "Personalized", build: $0, version: value.version, imageSignature: value.signature)] } ?? [],
-            frameworkVersion: NativeDDIInspection.frameworkVersion)
+            frameworkVersion: "fixture-host-build")
     }
     func unmount(physicalID: String) throws {
         try append("unmount")

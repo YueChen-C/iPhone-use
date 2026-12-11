@@ -117,9 +117,9 @@ image is from a pinned third-party mirror. See
 
 AssistiveTouch-off validation is explicitly deferred by the user. Existing
 hardware acceptance covers iPhone 12 / iOS 26.5, DDI 27B52 / 651.32, and the
-verified arm64 host pairs CoreDevice 397.24 / MobileDevice 1827.100.17.100.1
+tested arm64 host examples CoreDevice 397.24 / MobileDevice 1827.100.17.100.1
 (macOS 26) and CoreDevice 651.13.5 / MobileDevice 1860.2.5.100.2 (macOS 27.0).
-It does not imply broad
+These host builds are diagnostic evidence, not allowlist values. It does not imply broad
 compatibility, no leaks or all-phase hardware recovery.
 
 The current results and exact evidence limits are consolidated in
