@@ -1160,7 +1160,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
 
     private var appManagementTarget: WorkbenchDevice? {
         guard !preview, !isStopped, let target = state.selected, target.connected, liveDevices[target.id] != nil,
-            (try? USBPhysicalIdentity.shared.udid(for: target.id)) != nil
+            USBPhysicalIdentity.shared.presentationUDID(for: target.id) != nil
         else { return nil }
         return target
     }

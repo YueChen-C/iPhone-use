@@ -56,6 +56,33 @@ final class USBPhysicalIdentityTests: XCTestCase {
         XCTAssertEqual(devices.calls, 1)
     }
 
+    func testWorkbenchUsesOnlyFreshSnapshotsWhileEnumerationRunsInBackground() throws {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let detached = DispatchSemaphore(value: 0)
+        let udid = self.udid
+        let resolver = USBPhysicalIdentity(loadAttachedUDIDs: {
+            XCTAssertFalse(Thread.isMainThread)
+            if detached.wait(timeout: .now()) == .success { return [] }
+            entered.signal()
+            XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+            return [udid]
+        }, store: MemoryStore([opaque: udid]))
+
+        XCTAssertNil(resolver.presentationUDID(for: opaque))
+        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        XCTAssertNil(resolver.presentationUDID(for: opaque), "A slow child must not block another render")
+        release.signal()
+        XCTAssertEqual(try resolver.attachedUDIDs(), [udid])
+        XCTAssertEqual(resolver.presentationUDID(for: opaque), udid)
+
+        detached.signal()
+        resolver.invalidate()
+        XCTAssertNil(resolver.presentationUDID(for: opaque), "An invalidated snapshot cannot enable the button")
+        XCTAssertEqual(try resolver.attachedUDIDs(), [])
+        XCTAssertNil(resolver.presentationUDID(for: opaque))
+    }
+
     func testMultipleAttachedDevicesStayUnresolvedAndAreNeverGuessed() throws {
         let devices = DeviceList(.success([udid, secondUDID]))
         let store = MemoryStore()

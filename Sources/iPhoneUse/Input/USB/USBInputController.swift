@@ -12,6 +12,7 @@ final class USBInputController {
     private var retiring: [String: [USBDeviceInput]] = [:]
     private var selections: [String: InputBackendSelection] = [:]
     private var selectionRequests: [String: UUID] = [:]
+    private var launchUSBUDID: String?
     private var refreshing: Set<String> = []
     private var defaultInspections: [String: UUID] = [:]
     private var inspectingDefault: [String: UUID] = [:]
@@ -40,16 +41,33 @@ final class USBInputController {
     }
 
     func selectAtLaunch(physicalID: String) throws {
-        let ticket = try checkSelection(.usb, id: physicalID)
-        // Capture refresh will prepare USB after identity becomes verified.
-        let accepted = lock.withLock { () -> Bool in
-            guard !stopped, selectionRequests[physicalID] == ticket else { return false }
+        guard let udid = NativeDDIInspection.canonicalUDID(physicalID) else {
+            throw USBInputFailure(.notReady, "IPHONE_USE_USB_DEVICE requires a full USB UDID")
+        }
+        lock.withLock { launchUSBUDID = udid }
+    }
+
+    /// Resolve the launch request to a verified capture key before overriding
+    /// its saved route. Normal refresh performs compatibility and release checks.
+    private func applyLaunchSelection(to devices: [Device]) {
+        guard let requested = lock.withLock({ launchUSBUDID }) else { return }
+        let matches = devices.filter { device in
+            USBPhysicalIdentity.shared.knownUDID(for: device.id) == requested
+                && ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen)
+        }
+        guard matches.count == 1, let device = matches.first else { return }
+        let changed = lock.withLock {
+            guard !stopped, launchUSBUDID == requested else { return false }
+            launchUSBUDID = nil
+            guard selections[device.id]?.backend != .usb else { return false }
+            selectionRequests[device.id] = UUID()
             var state = InputBackendSelection()
-            let id = state.begin(.usb); state.finish(id, released: true)
-            selections[physicalID] = state
+            let generation = state.begin(.usb)
+            state.finish(generation, released: true)
+            selections[device.id] = state
             return true
         }
-        guard accepted else { throw USBInputFailure(.staleSession, "USB selection cancelled or superseded; no replay") }
+        if changed { bluetoothRouteChanged(device.id, false) }
     }
     func selected(_ id: String) -> InputBackendKind { lock.withLock { selections[id]?.backend ?? .ble } }
     /// Metadata chooses a route, not readiness. No USB worker/input is usable
@@ -226,7 +244,9 @@ final class USBInputController {
         for input in current { input.validateCapture() }
         // Restored USB preferences must prepare in quiet mode too; no visible
         // PhoneControlView is required to poll them into readiness.
-        for device in DeviceRegistry.shared.all() where selected(device.id) == .usb {
+        let devices = DeviceRegistry.shared.all()
+        applyLaunchSelection(to: devices)
+        for device in devices where selected(device.id) == .usb {
             refresh(device)
         }
         // One read-only inspection per capture lifetime, off AppKit/video paths.

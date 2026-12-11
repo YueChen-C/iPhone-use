@@ -223,6 +223,8 @@ MCP 使用 `set_input_backend({"device":"FULL_USB_UDID","backend":"usb"})`；先
 IPHONE_USE_DISABLE_BLUETOOTH=1 IPHONE_USE_USB_DEVICE=FULL_USB_UDID .build/release/iphone-use
 ```
 
+启动参数会等到目标 UDID 对应的采集会话确认后再选择 USB。这个选择只对本次运行生效。
+
 ### USB 错误与禁止重放
 
 准备失败时，`input` 状态保留 `state`、机器可读 `reason` 以及原始 `detail`：

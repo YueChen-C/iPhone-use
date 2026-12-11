@@ -40,6 +40,9 @@ final class USBPhysicalIdentity {
     private let queue = DispatchQueue(label: "iphone-use.usb-physical-identity")
     private let lock = NSLock()
     private var cached: (devices: [String], at: Date)?
+    private var attachmentGeneration = UUID()
+    private var presentationRefreshPending = false
+    private var presentationFailureAt: Date?
     private var bindings: [String: String]
 
     /// Injected dependencies keep resolution testable without devices, files or
@@ -83,26 +86,64 @@ final class USBPhysicalIdentity {
         try? udid(for: identity)
     }
 
-    /// Attached USB iOS device UDIDs. Enumeration is read-only and cached for
-    /// `cacheLifetime` so status polling never spawns a child per frame.
-    func attachedUDIDs(forceRefresh: Bool = false) throws -> [String] {
-        try queue.sync {
+    /// UI callers may use a fresh snapshot but must never wait for enumeration.
+    func presentationUDID(for identity: String) -> String? {
+        if let direct = NativeDDIInspection.canonicalUDID(identity) { return direct }
+        guard let bound = knownUDID(for: identity) else { return nil }
+        return lock.withLock {
             let now = self.now()
-            if !forceRefresh, let cached = lock.withLock({ cached }), now.timeIntervalSince(cached.at) < cacheLifetime {
-                return cached.devices
+            if let cached, now.timeIntervalSince(cached.at) < cacheLifetime {
+                return cached.devices.contains(bound) ? bound : nil
             }
-            let devices: [String]
-            do { devices = try loadAttachedUDIDs() }
-            catch let failure as Failure { throw failure }
-            catch { throw Failure.listing(String(describing: error)) }
-            let normalized = Array(Set(devices.compactMap(NativeDDIInspection.canonicalUDID))).sorted()
-            lock.withLock { cached = (normalized, now) }
-            return normalized
+            if let failedAt = presentationFailureAt, now.timeIntervalSince(failedAt) < cacheLifetime { return nil }
+            guard !presentationRefreshPending else { return nil }
+            presentationRefreshPending = true
+            queue.async { [self] in
+                let generation = lock.withLock { attachmentGeneration }
+                defer { lock.withLock { presentationRefreshPending = false } }
+                do { _ = try readAttachedUDIDs(forceRefresh: false) }
+                catch {
+                    lock.withLock {
+                        if attachmentGeneration == generation { presentationFailureAt = self.now() }
+                    }
+                }
+            }
+            return nil
         }
     }
 
+    /// Attached USB iOS device UDIDs. Enumeration is read-only and cached for
+    /// `cacheLifetime` so status polling never spawns a child per frame.
+    func attachedUDIDs(forceRefresh: Bool = false) throws -> [String] {
+        try queue.sync { try readAttachedUDIDs(forceRefresh: forceRefresh) }
+    }
+
+    // Only the enumeration queue calls this. The snapshot lock never spans native I/O.
+    private func readAttachedUDIDs(forceRefresh: Bool) throws -> [String] {
+        let (cached, generation) = lock.withLock { (self.cached, attachmentGeneration) }
+        if !forceRefresh, let cached, now().timeIntervalSince(cached.at) < cacheLifetime {
+            return cached.devices
+        }
+        let devices: [String]
+        do { devices = try loadAttachedUDIDs() }
+        catch let failure as Failure { throw failure }
+        catch { throw Failure.listing(String(describing: error)) }
+        let normalized = Array(Set(devices.compactMap(NativeDDIInspection.canonicalUDID))).sorted()
+        lock.withLock {
+            if attachmentGeneration == generation {
+                self.cached = (normalized, now())
+                presentationFailureAt = nil
+            }
+        }
+        return normalized
+    }
+
     func invalidate() {
-        lock.withLock { cached = nil }
+        lock.withLock {
+            attachmentGeneration = UUID()
+            cached = nil
+            presentationFailureAt = nil
+        }
     }
 
     /// Called only after comparing an exact-device screenshot with the current

@@ -17,6 +17,11 @@ enum USBIdentityScreenshot {
         UInt32(bitPattern: code) == 0xe800_0022
     }
 
+    static func matchesLegacyUSBDevice(identifier: String, physicalID: String) -> Bool {
+        guard let expected = NativeDDIInspection.canonicalUDID(physicalID) else { return false }
+        return NativeDDIInspection.canonicalUDID(identifier) == expected
+    }
+
     static func capture(physicalID: String, timeout: TimeInterval) -> CaptureIdentityVerifier.Screenshot {
         guard let executable = Bundle.main.executableURL else { return .failed }
         // The caller passes the app's capture identity; only the resolved full
@@ -282,7 +287,8 @@ private final class NativeUSBDeviceServices {
         return try withExtendedLifetime(devices) {
             for index in 0..<CFArrayGetCount(devices) {
                 guard let device = CFArrayGetValueAtIndex(devices, index), interfaceType(device) == 1,
-                    let identifier = copyIdentifier(device)?.takeRetainedValue(), identifier as String == physicalID
+                    let identifier = copyIdentifier(device)?.takeRetainedValue(),
+                    USBIdentityScreenshot.matchesLegacyUSBDevice(identifier: identifier as String, physicalID: physicalID)
                 else { continue }
                 return try screenshot(device: device)
             }

@@ -34,7 +34,7 @@ swiftc Tests/NativeInputRouting/Support.swift \
     Sources/iPhoneUse/Input/USB/USBTouchWorker.swift Sources/iPhoneUse/Input/USB/USBInputController.swift \
     Sources/iPhoneUse/Input/USB/USBBackendCompatibility.swift \
     Tests/NativeInputRouting/main.swift -o "$OUTPUT/input-routing-check"
-for mode in normal backpressure held-pointer queued-key usb-release-failure buttons without-buttons button-release-failure version-gate; do
+for mode in normal backpressure held-pointer queued-key usb-release-failure buttons without-buttons button-release-failure version-gate launch-usb; do
     mkdir -m 700 "$OUTPUT/$mode"
     INPUT_ROUTING_FIXTURE_ROOT="$OUTPUT/$mode" "$OUTPUT/input-routing-check" "$mode"
 done

@@ -16,19 +16,55 @@ func state(_ controller: USBInputController, _ device: Device) -> String {
     controller.status(device)["state"] as? String ?? "ble"
 }
 let mode = CommandLine.arguments.dropFirst().first ?? "normal"
-try require(["normal", "backpressure", "held-pointer", "queued-key", "usb-release-failure", "buttons", "without-buttons", "button-release-failure", "version-gate"].contains(mode), "unknown mode")
+try require(["normal", "backpressure", "held-pointer", "queued-key", "usb-release-failure", "buttons", "without-buttons", "button-release-failure", "version-gate", "launch-usb"].contains(mode), "unknown mode")
 let controller = USBInputController(), hid = HIDPeripheral.shared
 let pause = InputPause()
 let a = Device(id: ["usb-release-failure", "without-buttons", "button-release-failure"].contains(mode) ? mode : "target", screen: ScreenCaptureSession())
 let b = Device(id: "peer", screen: ScreenCaptureSession())
 let hostA = UUID(), hostB = UUID()
-func input(_ device: Device, _ host: UUID) -> DeviceInput {
+func input(_ device: Device, _ host: UUID, controller: USBInputController = controller) -> DeviceInput {
     let session = hid.subscribe(host), generation = controller.generation(device.id)
     let input = DeviceInput(host: host, session: session,
                             inputIsAllowed: { controller.permitsBLE(device.id, generation: generation) },
                             sleep: { _ in if device.id == a.id { pause.pause() } })
     DeviceRegistry.shared.retain(input, for: device)
     return input
+}
+if mode == "launch-usb" {
+    let targetUDID = "00008101-0018242C3400001E"
+    let id = "55CF8322-ED1A-4F7F-994E-BFB58571C45E"
+    let target = Device(id: id, screen: ScreenCaptureSession())
+    let suite = "iphone-use-routing-launch-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let preferences = InputBackendPreferences(defaults: defaults)
+    preferences.save(.ble, physicalID: id)
+    preferences.save(.ble, physicalID: b.id)
+    let launch = USBInputController(preferences: preferences)
+    let old = input(target, hostA, controller: launch)
+    let peer = input(b, hostB, controller: launch)
+    let capture = ScreenCaptureManager.shared
+    capture.setVerified(false, for: id)
+    try launch.selectAtLaunch(physicalID: targetUDID.lowercased())
+    launch.captureDidChange()
+    try require(launch.selected(id) == .ble && launch.selected(targetUDID) == .ble,
+                "launch choice must await an opaque capture binding")
+    USBPhysicalIdentity.shared.bind(id, to: targetUDID)
+    launch.captureDidChange()
+    try require(launch.selected(id) == .ble && launch.input(target) == nil,
+                "a provisional capture must not activate the launch choice")
+    capture.setVerified(true, for: id)
+    launch.captureDidChange()
+    try wait("verified target did not reach USB ready") { launch.input(target)?.isReady == true }
+    try require(old.isRetired && !peer.isRetired && launch.selected(b.id) == .ble && preferences.load()[id] == .ble,
+                "launch should affect only the target and only this process")
+    try launch.select(.ble, device: target)
+    try wait("explicit BLE return") { launch.permitsBLE(id, generation: nil) }
+    launch.captureDidChange()
+    try require(launch.selected(id) == .ble, "capture refresh replayed the startup request")
+    try require(launch.stop(), "launch USB stop")
+    defaults.removePersistentDomain(forName: suite)
+    print("mode=launch-usb opaqueCapture=true verifiedTargetOnly=true preferencePreserved=true hardware=simulated")
+    exit(0)
 }
 if mode == "version-gate" {
     let root = ProcessInfo.processInfo.environment["INPUT_ROUTING_FIXTURE_ROOT"]!
