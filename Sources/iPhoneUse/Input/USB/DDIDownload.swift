@@ -77,8 +77,13 @@ final class DDIDownload {
 
     /// The install child rechecks app-embedded pins, holding the cache against
     /// replacement until the native mount and verification finish.
-    static func withVerifiedCache<T>(productType: String, _ use: (DDIBundlePreflight) throws -> T) throws -> T {
-        let cache = try canonicalDirectory(cacheDirectory)
+    static func withVerifiedCache<T>(productType: String, cache: URL = cacheDirectory,
+                                    _ use: (DDIBundlePreflight) throws -> T) throws -> T {
+        // A fresh Mac has no cache directory yet; the install child must create
+        // it before canonicalizing (realpath fails on a missing path).
+        try FileManager.default.createDirectory(
+            at: cache, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let cache = try canonicalDirectory(cache)
         return try DDILocalFile.withDirectory(cache) { root in
             let lease = try DDIFileLock(directory: root, name: "download.lock", exclusive: false,
                                        unavailable: "DDI cache is being updated; retry after download finishes")

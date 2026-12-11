@@ -209,12 +209,12 @@ enum CaptureIdentityVerifier {
     static func verify(
         physicalIDs: [String], sourceImages: () -> [String: CaptureIdentityImage],
         isCurrent: () -> Bool, retained: [String: String], reportEvidence: (Evidence) -> Void,
-        screenshotTimeout: TimeInterval = 3
+        screenshotTimeout: TimeInterval = 3, candidateUDIDs: [String: String] = [:]
     ) -> Result {
         verify(
             physicalIDs: physicalIDs, sourceImages: sourceImages, isCurrent: isCurrent,
             waitForRetry: { Thread.sleep(forTimeInterval: 0.5) }, retained: retained,
             reportEvidence: reportEvidence, maxConcurrentScreenshots: 4,
-            screenshot: { USBIdentityScreenshot.capture(physicalID: $0, timeout: screenshotTimeout) })
+            screenshot: { USBIdentityScreenshot.capture(physicalID: candidateUDIDs[$0] ?? $0, timeout: screenshotTimeout) })
     }
 }

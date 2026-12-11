@@ -5,6 +5,7 @@ import Foundation
 /// isolated child is this app's native CLI, never a shell or external mounter.
 enum DDIReviewRequest {
     case inspect(String)
+    case productVersion(String)
     case plan(device: String, candidate: String, candidateReceipt: String,
               baseline: String, baselineReceipt: String, directory: String)
     case status(String)
@@ -14,6 +15,7 @@ enum DDIReviewRequest {
         let arguments: [String]
         switch self {
         case .inspect(let id): arguments = ["inspect", id]
+        case .productVersion(let id): arguments = ["product-version", id]
         case let .plan(id, candidate, receipt, baseline, baselineReceipt, directory):
             arguments = ["plan", id, candidate, receipt, baseline, baselineReceipt, directory]
         case .status(let directory): arguments = ["status", directory]
@@ -24,7 +26,7 @@ enum DDIReviewRequest {
     }
     var timeout: TimeInterval { if case .plan = self { return 245 }; return 35 }
     var transactionPath: String? {
-        switch self { case .inspect, .recovery: return nil; case .plan(_, _, _, _, _, let path), .status(let path): return path }
+        switch self { case .inspect, .productVersion, .recovery: return nil; case .plan(_, _, _, _, _, let path), .status(let path): return path }
     }
 }
 
@@ -39,13 +41,16 @@ struct DDIReviewResult {
         var transactionPath = request.transactionPath
         var planHash = object["planSHA256"] as? String
         switch request {
-        case .inspect(let id):
-            guard object["physicalID"] as? String == id, object["deviceMutation"] as? Bool == false else {
+        case .inspect(let id), .productVersion(let id):
+            let canonical = NativeDDIInspection.canonicalUDID(id) ?? id
+            guard object["physicalID"] as? String == canonical, object["deviceMutation"] as? Bool == false else {
                 throw DDIManagementError("DDI review device identity or mutation mismatch")
             }
         case .plan(let id, _, _, _, _, _):
             guard object["deviceMutation"] as? Bool == false,
-                  let plan = object["plan"] as? [String: Any], plan["physicalID"] as? String == id else {
+                  let expectedUDID = NativeDDIInspection.canonicalUDID(id),
+                  let plan = object["plan"] as? [String: Any], let reportedID = plan["physicalID"] as? String,
+                  NativeDDIInspection.canonicalUDID(reportedID) == expectedUDID else {
                 throw DDIManagementError("DDI planning identity or mutation mismatch")
             }
         case .status: break // A journal can describe earlier device mutations.
@@ -101,53 +106,5 @@ final class DDIReviewClient {
     func run(_ request: DDIReviewRequest) throws -> DDIReviewResult {
         let data = try DDINativeProcess.run(executable: executable, arguments: request.arguments(), timeout: request.timeout)
         return try DDIReviewResult(data: data, request: request, executable: executable)
-    }
-}
-
-enum DDINativeProcess {
-    static func run(executable: URL, arguments: [String], timeout: TimeInterval,
-                    observeLine: ((String) -> Void)? = nil) throws -> Data {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iphone-use-ddi-child-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: root) }
-        func output(_ name: String) throws -> FileHandle {
-            let fd = open(root.appendingPathComponent(name).path, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw DDIManagementError("Cannot create private DDI child output") }
-            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        }
-        let stdout = try output("stdout"), stderr = try output("stderr")
-        defer { try? stdout.close(); try? stderr.close() }
-        let process = Process()
-        process.executableURL = executable; process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice; process.standardOutput = stdout; process.standardError = stderr
-        var offset = 0
-        let poll: (() -> Void)? = observeLine.map { observe in
-            {
-                // The child shares the file offset. Only pread while it is running;
-                // do not consume a partial line or poll beyond this small prefix.
-                guard offset < 4096 else { return }
-                var buffer = [UInt8](repeating: 0, count: 4096 - offset)
-                let count = buffer.withUnsafeMutableBytes { pread(stdout.fileDescriptor, $0.baseAddress, $0.count, off_t(offset)) }
-                guard count > 0, let lastLine = buffer[..<count].lastIndex(of: 10) else { return }
-                for line in buffer[...lastLine].split(separator: 10) { observe(String(decoding: line, as: UTF8.self)) }
-                offset += lastLine + 1
-            }
-        }
-        let completed = try process.run(timeout: timeout, onPoll: poll)
-        poll?()
-        guard completed else {
-            throw DDIManagementError("Native DDI operation timed out; no automatic retry")
-        }
-        func read(_ handle: FileHandle, limit: Int) throws -> Data {
-            try handle.seek(toOffset: 0)
-            let bytes = try handle.read(upToCount: limit + 1) ?? Data()
-            guard bytes.count <= limit else { throw DDIManagementError("Native DDI operation output exceeds limit") }
-            return bytes
-        }
-        let data = try read(stdout, limit: 1024 * 1024), diagnostic = try read(stderr, limit: 256 * 1024)
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            throw DDIManagementError("Native DDI operation failed (\(process.terminationStatus)): \(String(decoding: diagnostic, as: UTF8.self))")
-        }
-        return data
     }
 }

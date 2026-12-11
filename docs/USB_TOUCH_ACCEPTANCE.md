@@ -9,7 +9,11 @@ been consolidated here; injected fixtures and hardware observations remain disti
 ## Tested configuration
 
 - arm64 macOS; native Swift application and its own isolated USB worker.
-- Host CoreDevice private ABI `397.24`; MobileDevice `1827.100.17.100.1`.
+- Hardware-tested host examples: macOS 26 CoreDevice `397.24` + MobileDevice
+  `1827.100.17.100.1`; macOS 27.0 CoreDevice `651.13.5` + MobileDevice
+  `1860.2.5.100.2` (the `actionIdentifier` broker dialect). CoreDevice request
+  dialect follows the device snapshot; MobileDevice build is diagnostic. These
+  observations are test evidence, not a host-version allowlist.
 - iPhone 12, iOS `26.5` / `23F77`, DDI `27B52` / CoreDevice `651.32`, active
   portrait `1170 × 2532`. Other combinations are not accepted by this record.
 - Bluetooth manager disabled, no connected BLE hosts; explicit target USB route.
@@ -17,6 +21,48 @@ been consolidated here; injected fixtures and hardware observations remain disti
   single-target isolation, not simultaneous dual-device input acceptance.
 - AssistiveTouch remained enabled. Its necessity has not been established; the
   user explicitly deferred changing it.
+
+## macOS 27 host compatibility check — 2026-12-11
+
+Same iPhone 12 / iOS `26.5` / `23F77`, DDI `27B52` / CoreDevice `651.32`,
+`1170 × 2532`, macOS `27.0.1` host (`26A434`), CoreDevice `651.13.5`,
+MobileDevice `1860.2.5.100.2`.
+
+- Read-only `ddi devices` / `ddi inspect` returned the exact USB UDID,
+  `iPhone13,2`, iOS `26.5`, build `23F77` and the single mounted Personalized
+  image `27B52` / `651.32`. The compact USB serial also canonicalized to the same
+  UDID; names and the opaque screen-capture UUID were refused.
+- The isolated native worker prepared touch, keyboard and Indigo buttons
+  (`surface 257`, `1170 × 2532`). One Home short press and one status-bar tap
+  were acknowledged; closing stdin released and exited 0.
+- One aborted probe (invalid command shape) left the following worker start
+  `unprepared` with a broker socket `EAGAIN`; a later start succeeded. This is a
+  bounded-session observation, not acceptance of repeated interruption or
+  unplug/replug.
+- In-window desktop path: the rebuilt app selected USB Touch by default from the
+  resolved `iPhone13,2 · iOS 26.5` metadata and reported `ready` with tap, swipe,
+  drag, text, key and Indigo button capabilities. A USB tap at the AX-reported
+  Settings frame opened Settings (Software Update), the native Home press
+  returned to the home screen, and the AX tree request succeeded from the same
+  USB session. Request acknowledgements were inspected against independent
+  screenshots; they were not treated as proof by themselves.
+- iOS 26.5 replaces the status-bar clock in USB screen capture and CoreDevice
+  screenshots with a fixed `09:41`. Live screen changes still appeared in those
+  captures, so the clock must not be used as a freshness signal.
+- On macOS 27 the host auto-mounts its own matching developer image when
+  developer services are requested, so the slot may not stay empty after an
+  unmount even with Xcode closed. USB HID was observed to remain ready with no
+  personalized image listed; the installer still replaced it correctly.
+- The macOS 27 screen-capture identity is an opaque CoreMediaIO UUID. The app
+  resolves it to an exact UDID. The follow-up changes first binding to require
+  independent screenshot/frame verification and keep the binding across detach.
+  The revised flow still needs hardware acceptance.
+- DDI replace flow on macOS 27: the same implementation behind **Enable USB
+  control…** (`--ddi-setup-install`) unmounted the host auto-mounted
+  `27A9275 / 651.13.5`, mounted the pinned `27B52 / 651.32`, passed independent
+  readback and HID readiness (`ready`, surface 257), and a second run returned
+  `alreadyInstalled`.
+- Not covered: multi-device macOS 27 binding/learning and fault phases.
 
 ## Touch, desktop and routing
 

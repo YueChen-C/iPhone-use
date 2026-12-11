@@ -39,7 +39,7 @@ final class InputBackendDefaultTests: XCTestCase {
         DispatchQueue.global().async {
             defer { completed.fulfill() }
             do {
-                try controller.selectAtLaunch(physicalID: "exact-id")
+                _ = try controller.checkSelection(.usb, id: "exact-id")
                 XCTFail("explicit USB preflight should fail in this fixture")
             } catch { }
         }

@@ -34,18 +34,34 @@ enum AXDTX {
         init(_ value: String) { description = value }
     }
 }
+// The physical-USB-identity resolver is stubbed here: this routing matrix uses
+// synthetic device ids and must never spawn the real `ddi devices` child. The
+// real resolver (single-device binding, persistence, fail-closed ambiguity) is
+// covered by USBPhysicalIdentityTests.
+final class USBPhysicalIdentity {
+    static let shared = USBPhysicalIdentity()
+    private let lock = NSLock()
+    private var bindings: [String: String] = [:]
+    func bind(_ identity: String, to udid: String) { lock.withLock { bindings[identity] = udid } }
+    func udid(for identity: String) throws -> String { knownUDID(for: identity) ?? identity }
+    func resolvedUDID(for identity: String) -> String? { knownUDID(for: identity) }
+    func knownUDID(for identity: String) -> String? { lock.withLock { bindings[identity] ?? identity } }
+    func invalidate() {}
+    @discardableResult func learn(identity: String, udid: String) -> Bool { false }
+}
+
 // Only the native metadata-read boundary is simulated. The real compatibility
 // policy, localized errors and controller admission remain under test.
-enum DDIReviewRequest { case inspect(String) }
+enum DDIReviewRequest { case productVersion(String) }
 struct DDIReviewResult { let json: String }
 struct DDIReviewClient {
     init(executable: URL) {}
     func run(_ request: DDIReviewRequest) throws -> DDIReviewResult {
         let versions = ["target": "26.5", "usb-release-failure": "26.5", "without-buttons": "26.5",
-                        "button-release-failure": "26.5", "ios15": "15.4", "ios16": "16.7.12",
+                        "button-release-failure": "26.5", "00008101-0018242C3400001E": "26.5", "ios15": "15.4", "ios16": "16.7.12",
                         "ios17": "17.0", "unknown-version": "unknown"]
         let id: String
-        switch request { case .inspect(let value): id = value }
+        switch request { case .productVersion(let value): id = value }
         guard let version = versions[id] else { throw AXDTX.Failure("fixture inspection unavailable") }
         let data = try JSONSerialization.data(withJSONObject: ["productVersion": version])
         return DDIReviewResult(json: String(decoding: data, as: UTF8.self))
@@ -73,12 +89,20 @@ final class ScreenCaptureManager {
     static let shared = ScreenCaptureManager()
     private let lock = NSLock()
     private var screens: [String: ScreenCaptureSession] = [:]
+    private var unverified: Set<String> = []
     var all: [ScreenCaptureSession] { lock.withLock { Array(screens.values) } }
     func register(_ screen: ScreenCaptureSession) { lock.withLock { screens[screen.id] = screen } }
     func isCurrent(_ screen: ScreenCaptureSession) -> Bool {
         lock.withLock { screens[screen.id] === screen }
     }
-    func permitsPointerAssociation(for screen: ScreenCaptureSession) -> Bool { isCurrent(screen) }
+    func setVerified(_ verified: Bool, for id: String) {
+        lock.withLock {
+            if verified { unverified.remove(id) } else { unverified.insert(id) }
+        }
+    }
+    func permitsPointerAssociation(for screen: ScreenCaptureSession) -> Bool {
+        lock.withLock { screens[screen.id] === screen && !unverified.contains(screen.id) }
+    }
 }
 
 // Keep the actual BLE notification FIFO/readiness model; do not substitute an
@@ -181,11 +205,12 @@ enum USBTouchWire {
     }
 }
 enum CoreDeviceTouchBroker {
-    static func withSession(physicalID: String, _ body: (String, DispatchQueue, String, String) throws -> Void) throws {
-        try body(physicalID, DispatchQueue(label: "fixture-broker"), physicalID, "fixture")
+    enum Dialect { case legacy }
+    static func withSession(physicalID: String, _ body: (String, DispatchQueue, String, String, Dialect) throws -> Void) throws {
+        try body(physicalID, DispatchQueue(label: "fixture-broker"), physicalID, "fixture", .legacy)
     }
     static func connect(_ name: String, service: String, queue: DispatchQueue,
-                        deviceIdentifier: String, version: String) throws -> USBRemoteXPC {
+                        deviceIdentifier: String, version: String, dialect: Dialect) throws -> USBRemoteXPC {
         if name == USBHardwareButton.service, deviceIdentifier == "without-buttons" {
             throw USBPreparationFailure(.serviceUnavailable, "fixture Indigo absent")
         }

@@ -78,6 +78,7 @@ unlocked desktop.
 Run the app's executable directly; no running GUI is required:
 
 ```sh
+iphone-use ddi devices
 iphone-use ddi inspect FULL_USB_UDID
 iphone-use ddi preflight /absolute/DDI.bundle /absolute/source-receipt.json iPhone13,2
 iphone-use ddi recovery
@@ -96,13 +97,41 @@ plan hash, and `statusArguments` / `restoreArguments` arrays. Both
 and sources, close owners cleanly, and explicitly authorize restoration separately.
 Never delete the pending file to make input start.
 
-`inspect` uses the Apple-installed MobileDevice framework, limited to the verified
-arm64 ABI at version `1827.100.17.100.1`. It selects exactly one already-trusted USB
-device by its full physical UDID, reads product/build information and mounted-image
-metadata, and exits. It does not pair a device, acquire a touch usage assertion,
-prepare input, or change the mounted image. Names, prefixes, CoreDevice UUIDs and
-first-device fallback are not accepted. Failure to parse a reply is an error, not
-an empty mount list. This isolated CLI has a 30-second process deadline.
+`inspect` uses the Apple-installed MobileDevice framework on arm64. Compatibility
+is determined at runtime: the required device-list/session symbols must be present,
+the exact trusted USB device must return valid product/build metadata, and the
+mounted-image query must return a valid reply. The installed framework build is
+reported for diagnostics; it is not an allowlist. Mount and unmount were hardware-
+verified on macOS 26 (`1827.100.17.100.1`) and macOS 27.0
+(`1860.2.5.100.2`). On macOS 27 (2026-12-11), setup unmounted the host's
+auto-mounted image, mounted the pinned `27B52` / `651.32` image, and verified the
+readback and HID readiness; a second run reported `alreadyInstalled`. Mutation
+requires the corresponding operation symbol and a successful independent readback.
+An unsupported or malformed reply fails closed; the isolated operation deadline
+and recovery barrier handle an interrupted private-framework call. It selects exactly one
+already-trusted USB device by its full physical UDID, reads product/build information
+and mounted-image metadata, and exits. It does not pair a device, acquire a touch
+usage assertion, prepare input, or change the mounted image. Names, prefixes,
+CoreDevice UUIDs and first-device fallback are not accepted. Failure to parse a
+reply is an error, not an empty mount list. This isolated CLI has a 30-second
+process deadline.
+
+`devices` is read-only enumeration: it lists attached USB iOS devices and their
+canonical full UDIDs (40 hexadecimal digits, or `8-16` hyphenated) without
+subscribing, starting a session, pairing, reading mounted images, or sending input.
+The app uses it to resolve its app-level screen identity to a physical USB UDID.
+macOS 27 publishes iOS screen-capture devices with an opaque CoreMediaIO UUID as
+`AVCaptureDevice.uniqueID` instead of the UDID older releases used. Native DDI and
+CoreDevice calls still require the exact UDID, so the app resolves the opaque
+capture UUID using a frame comparison against an independent screenshot of the
+pinned USB phone. Verified bindings are persisted in
+`~/Library/Application Support/iPhoneUse/usb-physical-identities.json` (0600,
+bounded) for later multi-device sessions. A detached UUID keeps its binding and
+cannot switch to the remaining phone.
+
+`ddi product-version FULL_USB_UDID` reads `ProductVersion` from an already trusted
+USB phone in a bounded child. USB admission uses that query. The mounted-image
+inspection and mutation commands retain separate ABI validation.
 
 `preflight` is offline and has a 120-second process deadline. It requires a local
 source receipt pinned independently of the bundle. All SHA256 values are lowercase
@@ -212,8 +241,9 @@ restoreAuthorized -> restoreUnmounting -> restoreUnmounted -> restoring
                   -> restoreMounted -> restored
 ```
 
-Native calls use only the version-pinned Apple framework. Unmount and mount are
-independently checked through fresh mounted metadata; a zero return alone cannot
+Native calls use the Apple-installed framework and check operation symbols plus
+fresh mounted metadata at runtime. Host build strings are diagnostics only. Unmount
+and mount are independently checked through fresh mounted metadata; a zero return alone cannot
 clear the pending barrier. Error/timeout/crash leaves its actual last attempted
 phase available through `status`; no automatic restore, contact replay or input
 restart occurs. The fixed `~/Library/Application Support/iPhoneUse/DDIControl/`

@@ -166,10 +166,17 @@ USB 拔插后若某条采集流一直没有首帧，程序会对该空流自动�
 
 - 手机通过数据线连接并信任 Mac，保持解锁、亮屏、竖屏；需要可用的开发者服务及提供
   Universal HID 的 DDI。输入准备不会自动下载、挂载或更换 DDI。
-- 目前实测为 iPhone 12 / iOS 26.5 / DDI 27B52，主机 CoreDevice 私有 ABI 397.24；
-  原生 DDI 检查/管理限 arm64 与 MobileDevice 1827.100.17.100.1。其他版本不承诺可用，
-  不要升级 iOS 或替换主机框架来绕过版本检查。实测时 AssistiveTouch 开启，关闭后的
-  行为尚未验收。
+- 目前实测为 iPhone 12 / iOS 26.5 / DDI 27B52。主机版本已验证两条：macOS 26 的
+  CoreDevice 397.24 + MobileDevice 1827.100.17.100.1，以及 macOS 27.0 的
+  CoreDevice 651.13.5 + MobileDevice 1860.2.5.100.2。应用根据设备回包选择 USB 请求格式，
+  再验证断言、服务和 HID。实测时 AssistiveTouch 开启，关闭后的行为尚未验收。
+- macOS 27 起，系统给 iOS 投屏设备的是不透明的「画面 UUID」，而不是 USB UDID。
+  首次绑定时只连接目标手机，应用通过该手机的独立 USB 截图和当前采集帧验证身份后记住绑定。
+  验证失败时 USB 保持「身份待确认」。可先用蓝牙操控，或逐台连接并完成验证。
+- macOS 27（MobileDevice 1860.2.5.100.2）上的 DDI 检查与挂载/卸载均已实测：安装流程
+  会自动卸载不同的镜像、挂载应用固定的 27B52，并读回校验、验证 HID；重复运行会直接
+  报告已安装。系统框架版本仅用于诊断，不作为兼容性白名单；DDI 操作按运行时符号和
+  设备回包检查能力，但尚未在上述实测版本之外完成真机验收。
 - USB 支持单点点击、按住拖动/释放、长按、滑动和滚轮转滑动；悬停不发送触点。
   动态发现键盘 surface 后支持窗口按键、HTTP `/type`/`/key` 及 MCP 文字/命名键。
   另通过可选原生 `com.apple.coredevice.hid.indigo` 支持 Home、电源/锁屏短按和音量加减；
@@ -215,6 +222,8 @@ MCP 使用 `set_input_backend({"device":"FULL_USB_UDID","backend":"usb"})`；先
 ```sh
 IPHONE_USE_DISABLE_BLUETOOTH=1 IPHONE_USE_USB_DEVICE=FULL_USB_UDID .build/release/iphone-use
 ```
+
+启动参数会等到目标 UDID 对应的采集会话确认后再选择 USB。这个选择只对本次运行生效。
 
 ### USB 错误与禁止重放
 

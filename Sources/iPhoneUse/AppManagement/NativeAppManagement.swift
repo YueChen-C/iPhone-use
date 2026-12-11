@@ -143,7 +143,8 @@ enum NativeAppManagement {
     private static func run(
         _ command: WorkerCommand, device: String, bundleID: String? = nil, payloadURL: String? = nil
     ) throws -> [String: Any] {
-        try NativeDDIInspection.validateIdentity(device)
+        let usbUDID = try USBPhysicalIdentity.shared.udid(for: device)
+        try NativeDDIInspection.validateIdentity(usbUDID)
         guard let executable = Bundle.main.executableURL else {
             throw Failure(description: "App worker executable unavailable")
         }
@@ -152,7 +153,7 @@ enum NativeAppManagement {
             at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
         let output = directory.appendingPathComponent("result.json")
-        var arguments = [workerArgument, command.rawValue, device, output.path] + (bundleID.map { [$0] } ?? [])
+        var arguments = [workerArgument, command.rawValue, usbUDID, output.path] + (bundleID.map { [$0] } ?? [])
         if let payloadURL {
             // A URL can contain a share token. Don't put it on the worker's
             // command line, in logs, or in the response.
@@ -170,17 +171,19 @@ enum NativeAppManagement {
         guard status == 0, let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= AXDTX.limit,
             let bytes = try? Data(contentsOf: output),
             let result = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
-            result["device"] as? String == device
+            NativeDDIInspection.sameIdentity(result["device"] as? String, usbUDID)
         else {
             throw Failure(
                 description: status == nil ? "App management worker timed out" : "App management worker failed",
                 outcome: command.requiresBundleID ? "unknown" : "not_sent")
         }
-        if let error = result["error"] as? String {
+        var normalized = result
+        normalized["device"] = device
+        if let error = normalized["error"] as? String {
             throw Failure(
-                description: error, outcome: result["outcome"] as? String == "not_sent" ? "not_sent" : "unknown")
+                description: error, outcome: normalized["outcome"] as? String == "not_sent" ? "not_sent" : "unknown")
         }
-        return result
+        return normalized
     }
 
     static func worker(_ args: [String], lease: DDIProcessLease) -> Int32 {
@@ -351,7 +354,7 @@ enum NativeAppManagement {
 /// The worker independently resolves and verifies the selected physical UDID.
 enum AppManagementEndpoint {
     static func resolve(_ selector: String?, devices: [(id: String, name: String)]) throws -> String {
-        let candidates = devices.filter { (try? NativeDDIInspection.validateIdentity($0.id)) != nil }
+        let candidates = devices.filter { USBPhysicalIdentity.shared.resolvedUDID(for: $0.id) != nil }
         let matches: [(id: String, name: String)]
         if let selector {
             guard !selector.isEmpty else { throw AXDTX.Failure("Device selector is empty") }

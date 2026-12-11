@@ -75,6 +75,14 @@ final class USBIdentityScreenshotTests: XCTestCase {
         XCTAssertEqual(reads, 1, "do not await another message after a failed send")
     }
 
+    func testLegacyScreenshotMatchesCanonicalFullUSBIdentifier() {
+        let udid = "00008101-0018242C3400001E"
+        XCTAssertTrue(USBIdentityScreenshot.matchesLegacyUSBDevice(identifier: udid.lowercased(), physicalID: udid))
+        XCTAssertTrue(USBIdentityScreenshot.matchesLegacyUSBDevice(identifier: "000081010018242c3400001e", physicalID: udid))
+        XCTAssertFalse(USBIdentityScreenshot.matchesLegacyUSBDevice(identifier: "00008101-0018242C3400001F", physicalID: udid))
+        XCTAssertFalse(USBIdentityScreenshot.matchesLegacyUSBDevice(identifier: "00008101", physicalID: "00008101"))
+    }
+
     func testMissingScreenshotServiceIsUnavailableButEOFRemainsAFailure() {
         // Captured from the connected iPhone; MobileDevice's AMDErrorString
         // identifies -402653150 as kAMDInvalidServiceError.

@@ -33,6 +33,20 @@ final class DDIDownloadTests: XCTestCase {
         }
         try assertClean()
     }
+    func testInstallCacheCreatesMissingDirectoryInsteadOfFailingToCanonicalize() throws {
+        // A fresh Mac has no ~/Library/Caches/iPhoneUse/DDI yet. The install
+        // child must create it, not fail realpath on a missing path.
+        let cache = root.appendingPathComponent("missing/DDI", isDirectory: true)
+        var used = false
+        XCTAssertThrowsError(try DDIDownload.withVerifiedCache(productType: "iPhone13,2", cache: cache) { _ in
+            used = true
+        })
+        XCTAssertFalse(used, "An empty cache must not produce a verified bundle")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cache.path))
+        XCTAssertEqual(
+            (try FileManager.default.attributesOfItem(atPath: cache.path)[.posixPermissions] as? NSNumber)?.intValue,
+            0o700)
+    }
     func testCancellationDuringFetchNeverFallsBackAndCleansStaging() throws {
         var calls = 0
         var download: DDIDownload!

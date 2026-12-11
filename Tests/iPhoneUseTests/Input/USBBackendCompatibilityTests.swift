@@ -54,11 +54,52 @@ final class USBBackendCompatibilityTests: XCTestCase {
         }
     }
 
+    func testCaptureIdentityIsResolvedBeforeAnyNativeVersionCall() throws {
+        let captureUUID = "55CF8322-ED1A-4F7F-994E-BFB58571C45E"
+        let udid = "00008101-0018242C3400001E"
+        var inspected: [String] = []
+        XCTAssertEqual(
+            try USBBackendCompatibility.version(
+                physicalID: captureUUID,
+                inspect: { value in inspected.append(value); return "{\"productVersion\":\"26.5\"}" },
+                resolve: { identity in
+                    XCTAssertEqual(identity, captureUUID)
+                    return udid
+                }),
+            "26.5")
+        XCTAssertEqual(inspected, [udid], "Native inspection only ever sees the full USB UDID")
+        XCTAssertThrowsError(
+            try USBBackendCompatibility.version(
+                physicalID: captureUUID, inspect: { _ in "{}" },
+                resolve: { _ in throw USBPhysicalIdentity.Failure.unresolved(attachedDeviceCount: 2) }))
+        { error in
+            guard case USBBackendCompatibility.Failure.identity(let detail) = error else {
+                return XCTFail("Expected an identity failure, got \(error)")
+            }
+            XCTAssertTrue(detail.contains("unresolved(") || detail.contains("unconfirmed"))
+            XCTAssertTrue(String(describing: error).contains(StringsUSBControl.current.identityUnavailable))
+        }
+    }
+
+    func testIdentityFailureNeverFallsBackToAnotherDevice() {
+        let controller = USBInputController(requireUSB: { _ in
+            throw USBBackendCompatibility.Failure.identity("two devices attached")
+        })
+        XCTAssertThrowsError(try controller.checkSelection(.usb, id: "55CF8322-ED1A-4F7F-994E-BFB58571C45E")) {
+            guard let failure = $0 as? USBInputFailure else { return XCTFail("Expected typed API failure") }
+            XCTAssertEqual(failure.code, .notReady)
+            XCTAssertTrue(failure.description.contains("two devices attached"))
+        }
+        XCTAssertEqual(controller.selected("55CF8322-ED1A-4F7F-994E-BFB58571C45E"), .ble)
+        XCTAssertTrue(controller.stop(waitTimeout: 1))
+    }
+
     func testLocalizedPromptNamesMinimumActualVersionAndBluetooth() {
         for texts in [StringsUSBControl.en, .zh] {
             let value = texts.requiresiOS17("15.4")
             XCTAssertTrue(value.contains("17")); XCTAssertTrue(value.contains("15.4"))
             XCTAssertFalse(texts.versionUnavailable.isEmpty)
+            XCTAssertFalse(texts.identityUnavailable.isEmpty)
         }
         XCTAssertTrue(StringsUSBControl.en.requiresiOS17("16.7").contains("Bluetooth"))
         XCTAssertTrue(StringsUSBControl.zh.requiresiOS17("16.7").contains("蓝牙"))
@@ -78,7 +119,7 @@ final class USBBackendCompatibilityTests: XCTestCase {
                 try USBBackendCompatibility.validate(version: version)
             })
             let generation = controller.generation("exact-device")
-            XCTAssertThrowsError(try controller.selectAtLaunch(physicalID: "exact-device")) {
+            XCTAssertThrowsError(try controller.checkSelection(.usb, id: "exact-device")) {
                 guard let failure = $0 as? USBInputFailure else { return XCTFail("Expected typed API failure") }
                 XCTAssertEqual(failure.httpStatus, version == "unknown" ? 503 : 400)
             }
@@ -90,10 +131,10 @@ final class USBBackendCompatibilityTests: XCTestCase {
             XCTAssertTrue(controller.stop(waitTimeout: 1))
         }
     }
-    func test17PassesSelectionGateButDoesNotPrepareWithoutCapture() throws {
+    func test17PassesPreflightWithoutActivatingTheRoute() throws {
         let controller = USBInputController(requireUSB: { _ in try USBBackendCompatibility.validate(version: "17.0") })
-        try controller.selectAtLaunch(physicalID: "exact-device")
-        XCTAssertEqual(controller.selected("exact-device"), .usb)
+        _ = try controller.checkSelection(.usb, id: "exact-device")
+        XCTAssertEqual(controller.selected("exact-device"), .ble)
         XCTAssertTrue(controller.stop(waitTimeout: 1))
     }
 }

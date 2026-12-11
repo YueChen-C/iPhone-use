@@ -11,6 +11,7 @@ struct StringsUSBControl: LocalizedTable {
     let shortcutFailed: String
     let requiresiOS17: (String) -> String
     let versionUnavailable: String
+    let identityUnavailable: String
     let acknowledge: String
     let retryPreparation: String
 
@@ -36,6 +37,7 @@ struct StringsUSBControl: LocalizedTable {
        shortcutFailed: "USB 快捷键未确认完成；请检查画面，勿重放",
        requiresiOS17: { "USB 操控需要 iOS 17 或更高版本。当前设备为 iOS \($0)，请使用蓝牙操控。" },
        versionUnavailable: "无法确认这台 iPhone 的系统版本，未切换到 USB。请确认设备已解锁并信任此 Mac 后重试。",
+       identityUnavailable: "无法确认这台 iPhone 的 USB 物理身份（当前 macOS 提供的是画面 UUID，而不是 USB UDID），未切换到 USB。只连接需要操控的这台手机后重试，或改用蓝牙操控。",
        acknowledge: "知道了", retryPreparation: "重新准备 USB")
 
     static let en = Self(title: "Native USB Control (Experimental)", status: { value in
@@ -59,6 +61,7 @@ struct StringsUSBControl: LocalizedTable {
        shortcutFailed: "USB shortcut not confirmed; inspect screen, do not replay",
        requiresiOS17: { "USB control requires iOS 17 or later. This device runs iOS \($0); use Bluetooth control instead." },
        versionUnavailable: "Could not verify this iPhone's iOS version; USB was not selected. Unlock the device, confirm trust in this Mac, then retry.",
+       identityUnavailable: "Could not verify this iPhone's physical USB identity (this macOS release reports a screen-capture UUID instead of the USB UDID); USB was not selected. Connect only the phone you intend to control and retry, or use Bluetooth.",
        acknowledge: "Got it", retryPreparation: "Prepare USB again")
     private static func status(_ value: ControlUSBPresentation, language: AppLanguage) -> String {
         func text(_ zh: String, _ en: String) -> String { "USB · " + (language == .zh ? zh : en) }

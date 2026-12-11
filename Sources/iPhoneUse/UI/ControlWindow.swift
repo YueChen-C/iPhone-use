@@ -475,7 +475,8 @@ final class ControlWindowController: NSWindowController, NSWindowDelegate {
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let outcome = Result { () throws -> DDIFirstMount.Target in
-                let inspected = try DDIReviewClient(executable: executable).run(.inspect(device.id))
+                let usbUDID = try USBBackendCompatibility.resolveUSBUDID(device.id)
+                let inspected = try DDIReviewClient(executable: executable).run(.inspect(usbUDID))
                 let target = try JSONDecoder().decode(DDIFirstMount.Target.self, from: Data(inspected.json.utf8))
                 try USBBackendCompatibility.validate(version: target.productVersion)
                 _ = try download.prepareCached(productType: target.productType, progress: update)

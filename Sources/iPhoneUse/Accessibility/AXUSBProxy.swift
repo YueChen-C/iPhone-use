@@ -78,7 +78,7 @@ final class AXUSBProxy: AXByteStream {
             guard let devices else { throw AXDTX.Failure("USB device list unavailable") }
             for i in 0..<CFArrayGetCount(devices) {
                 guard let d = CFArrayGetValueAtIndex(devices, i), interface(d) == 1,
-                      identifier(d)?.takeRetainedValue() as String? == id else { continue }
+                      NativeDDIInspection.sameIdentity(identifier(d)?.takeRetainedValue() as String?, id) else { continue }
                 try check(connect(d), "USB connect")
                 device = d
                 guard paired(d) == 1 else { throw AXDTX.Failure("Selected iPhone is not trusted") }

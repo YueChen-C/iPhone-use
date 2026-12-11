@@ -4,6 +4,22 @@
 
 This file records the main changes in each release. Earlier downloads and release notes are available on [GitHub Releases](https://github.com/YueChen-C/iPhone-use/releases).
 
+## Unreleased
+
+### 修复与改进
+
+- 修复 macOS 27（iOS 26）上实验性 USB 原生控制不可用：系统改为用不透明的画面 UUID 表示投屏设备，应用现在会先把它解析成完整 USB UDID，再调用 DDI/CoreDevice 服务；首次绑定需匹配独立 USB 截图与当前采集帧，拔出手机后保留原绑定。
+- 移除 MobileDevice 与 CoreDevice 的主机版本白名单。USB 协议根据设备回包选择；DDI 根据运行时符号、精确设备响应和挂载读回校验能力。已测主机框架版本只用于记录验证证据。
+- 在 macOS 27 真机验证 DDI 替换流程：卸载自动挂载镜像、挂载应用固定 27B52、读回校验与 HID 就绪，重复运行为已安装；修复全新 Mac 上缓存目录尚未创建时安装子进程报错的问题。
+- USB 启动根据设备回包选择请求格式。新增 `ddi product-version` 只读查询，避免 USB 启动依赖挂载镜像检查。旧 DDI 恢复计划兼容小写 UDID。
+
+### Fixed and improved
+
+- Fixed experimental native USB control on macOS 27 with iOS 26: the system now reports an opaque screen-capture UUID instead of a USB UDID, so the app resolves it to the full UDID before any DDI/CoreDevice call. A first binding requires an independent USB screenshot match against the current capture frame. Detached phones retain their bindings.
+- Removed MobileDevice and CoreDevice host-build allowlists. USB protocol selection follows device replies; DDI uses runtime symbols, exact-device responses and mounted-image readback. Tested host builds remain evidence records only.
+- Verified the macOS 27 DDI replace flow on hardware: unmount the auto-mounted image, mount the pinned `27B52`, independent readback and HID readiness, with a second run reporting already installed. Fixed the install child failing on a fresh Mac before its cache directory existed.
+- USB preparation selects its request format from the device reply. The read-only `ddi product-version` query separates eligibility from mounted-image inspection. Existing DDI recovery plans with lowercase UDIDs remain usable.
+
 ## [v1.0.2](https://github.com/YueChen-C/iPhone-use/releases/tag/v1.0.2) — 2026-11-04
 
 相对 [v1.0.1](https://github.com/YueChen-C/iPhone-use/releases/tag/v1.0.1) 的更新。

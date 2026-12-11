@@ -32,10 +32,10 @@ enum USBTouchWorker {
         // The parent closes stdin on cancellation. SIGTERM is only used after
         // that graceful interval; no other application's sessions are touched.
         do {
-            try CoreDeviceTouchBroker.withSession(physicalID: physicalID) { service, queue, identifier, version in
+            try CoreDeviceTouchBroker.withSession(physicalID: physicalID) { service, queue, identifier, version, dialect in
                 func connect(_ name: String) throws -> USBRemoteXPC {
                     try CoreDeviceTouchBroker.connect(name, service: service, queue: queue,
-                        deviceIdentifier: identifier, version: version)
+                        deviceIdentifier: identifier, version: version, dialect: dialect)
                 }
                 // Optional service: an older DDI must retain touch/keyboard.
                 let indigo: USBRemoteXPC? = try? {

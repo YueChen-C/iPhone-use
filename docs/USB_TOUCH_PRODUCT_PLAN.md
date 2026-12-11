@@ -116,8 +116,10 @@ image is from a pinned third-party mirror. See
 | M6 resilience/release | Native routing/recovery matrices, bounded hardware sessions, single-target isolation | Rotation, unplug/reconnect, concurrent dual-device input, longer stability, release cleanup |
 
 AssistiveTouch-off validation is explicitly deferred by the user. Existing
-hardware acceptance covers iPhone 12 / iOS 26.5, DDI 27B52 / 651.32, arm64 host
-CoreDevice 397.24 and MobileDevice 1827.100.17.100.1 only. It does not imply broad
+hardware acceptance covers iPhone 12 / iOS 26.5, DDI 27B52 / 651.32, and the
+tested arm64 host examples CoreDevice 397.24 / MobileDevice 1827.100.17.100.1
+(macOS 26) and CoreDevice 651.13.5 / MobileDevice 1860.2.5.100.2 (macOS 27.0).
+These host builds are diagnostic evidence, not allowlist values. It does not imply broad
 compatibility, no leaks or all-phase hardware recovery.
 
 The current results and exact evidence limits are consolidated in

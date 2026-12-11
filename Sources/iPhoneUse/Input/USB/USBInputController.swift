@@ -1,6 +1,6 @@
 import Foundation
 
-/// Full physical identity owns selection and retirement. Switching is off the
+/// The capture identity owns selection and retirement. Switching is off the
 /// AppKit thread; neither backend may send while the previous one is retiring.
 final class USBInputController {
     static let shared = USBInputController(preferences: .shared) { id, retry in
@@ -12,6 +12,7 @@ final class USBInputController {
     private var retiring: [String: [USBDeviceInput]] = [:]
     private var selections: [String: InputBackendSelection] = [:]
     private var selectionRequests: [String: UUID] = [:]
+    private var launchUSBUDID: String?
     private var refreshing: Set<String> = []
     private var defaultInspections: [String: UUID] = [:]
     private var inspectingDefault: [String: UUID] = [:]
@@ -40,16 +41,36 @@ final class USBInputController {
     }
 
     func selectAtLaunch(physicalID: String) throws {
-        let ticket = try checkSelection(.usb, id: physicalID)
-        // Capture refresh will prepare USB after identity becomes verified.
-        let accepted = lock.withLock { () -> Bool in
-            guard !stopped, selectionRequests[physicalID] == ticket else { return false }
+        guard let udid = NativeDDIInspection.canonicalUDID(physicalID) else {
+            throw USBInputFailure(.notReady, "IPHONE_USE_USB_DEVICE requires a full USB UDID")
+        }
+        try lock.withLock {
+            guard !stopped else { throw USBInputFailure(.staleSession, "USB input is stopping") }
+            launchUSBUDID = udid
+        }
+    }
+
+    /// Resolve the launch request to a verified capture key before overriding
+    /// its saved route. Normal refresh performs compatibility and release checks.
+    private func applyLaunchSelection(to devices: [Device]) {
+        guard let requested = lock.withLock({ launchUSBUDID }) else { return }
+        let matches = devices.filter { device in
+            USBPhysicalIdentity.shared.knownUDID(for: device.id) == requested
+                && ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen)
+        }
+        guard matches.count == 1, let device = matches.first else { return }
+        let changed = lock.withLock {
+            guard !stopped, launchUSBUDID == requested else { return false }
+            launchUSBUDID = nil
+            guard selections[device.id]?.backend != .usb else { return false }
+            selectionRequests[device.id] = UUID()
             var state = InputBackendSelection()
-            let id = state.begin(.usb); state.finish(id, released: true)
-            selections[physicalID] = state
+            let generation = state.begin(.usb)
+            state.finish(generation, released: true)
+            selections[device.id] = state
             return true
         }
-        guard accepted else { throw USBInputFailure(.staleSession, "USB selection cancelled or superseded; no replay") }
+        if changed { bluetoothRouteChanged(device.id, false) }
     }
     func selected(_ id: String) -> InputBackendKind { lock.withLock { selections[id]?.backend ?? .ble } }
     /// Metadata chooses a route, not readiness. No USB worker/input is usable
@@ -94,7 +115,9 @@ final class USBInputController {
             return input
         }
     }
-    private func checkSelection(_ backend: InputBackendKind, id: String,
+    /// Reserves the request before the potentially slow eligibility read so a
+    /// concurrent default inspection cannot override it.
+    func checkSelection(_ backend: InputBackendKind, id: String,
                                 request: USBBackendSelectionRequest? = nil, expectedGeneration: UUID? = nil) throws -> UUID {
         let ticket = UUID()
         let checking = lock.withLock { () -> Bool in
@@ -221,16 +244,20 @@ final class USBInputController {
     /// choose a default and prepare its route, but never replay any user input.
     /// Do not hold our lock across capture reads.
     func captureDidChange() {
+        USBPhysicalIdentity.shared.invalidate()
         let current = lock.withLock { stopped ? [] : Array(entries.values) }
         for input in current { input.validateCapture() }
         // Restored USB preferences must prepare in quiet mode too; no visible
         // PhoneControlView is required to poll them into readiness.
-        for device in DeviceRegistry.shared.all() where selected(device.id) == .usb {
+        let devices = DeviceRegistry.shared.all()
+        applyLaunchSelection(to: devices)
+        for device in devices where selected(device.id) == .usb {
             refresh(device)
         }
         // One read-only inspection per capture lifetime, off AppKit/video paths.
         // This also applies in quiet mode, before any workbench is opened.
         for screen in ScreenCaptureManager.shared.all {
+            guard USBPhysicalIdentity.shared.knownUDID(for: screen.id) != nil else { continue }
             let inspect = lock.withLock { () -> Bool in
                 guard !stopped, selectionRequests[screen.id] == nil,
                       defaultInspections[screen.id] != screen.associationIdentity else { return false }
@@ -280,6 +307,7 @@ final class USBInputController {
         let (work, old, initiate) = lock.withLock { () -> (DispatchGroup, [USBDeviceInput], Bool) in
             if let shutdownWork { return (shutdownWork, [], false) }
             stopped = true
+            launchUSBUDID = nil
             for id in Array(selections.keys) {
                 var state = selections[id]!; _ = state.begin(state.backend); selections[id] = state
             }
@@ -365,7 +393,13 @@ final class USBDeviceInput {
             do {
                 guard !lock.withLock({ retired }) else { return }
                 guard screenValid else { throw USBPreparationFailure(.identityMismatch, "USB capture identity is not verified") }
-                let fresh = try USBTouchClient(physicalID: physicalID)
+                // The worker and broker bind to the full USB UDID, not to the
+                // app's capture identity (an opaque UUID on macOS 27).
+                let usbUDID: String
+                do { usbUDID = try USBPhysicalIdentity.shared.udid(for: physicalID) }
+                catch { throw USBPreparationFailure(.identityMismatch, "USB physical identity unconfirmed: \(error)") }
+                guard screenValid else { throw USBPreparationFailure(.identityMismatch, "USB capture identity changed while resolving the device") }
+                let fresh = try USBTouchClient(physicalID: usbUDID)
                 // A failed capture/dimension check still owns a live worker;
                 // retain it for shutdown/transition release confirmation.
                 lock.withLock {

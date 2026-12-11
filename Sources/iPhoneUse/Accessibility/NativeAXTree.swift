@@ -16,6 +16,9 @@ enum NativeAXTree {
 
     private static func capture(device: String, mode: String) throws -> [String: Any] {
         guard let executable = Bundle.main.executableURL else { throw AXDTX.Failure("AX executable unavailable") }
+        // The AX worker addresses the phone by its full USB UDID. The app-level
+        // identity may be an opaque capture UUID on newer macOS releases.
+        let usbUDID = try USBPhysicalIdentity.shared.udid(for: device)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("iphone-use-ax-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                attributes: [.posixPermissions: 0o700])
@@ -26,7 +29,7 @@ enum NativeAXTree {
         let handle = try FileHandle(forWritingTo: diagnostic)
         defer { try? handle.close() }
         let status = try runWorker(executable: executable,
-            arguments: [workerArgument, device, output.path, mode], diagnostic: handle)
+            arguments: [workerArgument, usbUDID, output.path, mode], diagnostic: handle)
         guard status == 0 else {
             let detail = (try? String(contentsOf: diagnostic, encoding: .utf8)) ?? ""
             throw AXDTX.Failure(status == nil ? "AX worker timed out (25s); check developer services and UI Automation"
@@ -34,10 +37,13 @@ enum NativeAXTree {
         }
         guard let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= AXDTX.limit,
               let result = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any],
-              result["source"] as? String == "accessibility", result["device"] as? String == device else {
+              result["source"] as? String == "accessibility",
+              NativeDDIInspection.sameIdentity(result["device"] as? String, usbUDID) else {
             throw AXDTX.Failure("Invalid AX worker result")
         }
-        return result
+        var normalized = result
+        normalized["device"] = device
+        return normalized
     }
 
     static func runWorker(

@@ -39,10 +39,11 @@ final class DDITransactionTests: XCTestCase {
                     imageSignature: Data(SHA384.hash(data: bytes)).base64EncodedString())])
             }
         }
-        func copy(images: [NativeDDIInspection.MountedImage]? = nil, id: String? = nil) -> NativeDDIInspection.Report {
+        func copy(images: [NativeDDIInspection.MountedImage]? = nil, id: String? = nil,
+                  frameworkVersion: String? = nil) -> NativeDDIInspection.Report {
             .init(physicalID: id ?? report.physicalID, productType: report.productType, productVersion: report.productVersion,
                   productBuild: report.productBuild, mountedImages: images ?? report.mountedImages,
-                  frameworkVersion: report.frameworkVersion)
+                  frameworkVersion: frameworkVersion ?? report.frameworkVersion)
         }
     }
     override func setUpWithError() throws {
@@ -55,7 +56,7 @@ final class DDITransactionTests: XCTestCase {
         device = FakeDevice(report: .init(physicalID: id, productType: product, productVersion: "26.5", productBuild: "23F77",
             mountedImages: [.init(mountPath: "/System/Developer", isMounted: true, imageType: "Personalized", build: "OLD",
                                  version: "397.24", imageSignature: Data(SHA384.hash(data: bytes)).base64EncodedString())],
-            frameworkVersion: NativeDDIInspection.frameworkVersion))
+            frameworkVersion: "1818.13.1"))
     }
     override func tearDownWithError() throws { if let root { try FileManager.default.removeItem(at: root) } }
 
@@ -201,6 +202,14 @@ final class DDITransactionTests: XCTestCase {
         ]).validate())
         XCTAssertThrowsError(try DDITransaction.Journal(planSHA256: "fixture", events: [event(.preflight), event(.authorized, "invented")]).validate())
         XCTAssertThrowsError(try DDITransaction.Journal(planSHA256: "fixture", events: [event(.preflight), event(.preflight, "invented")]).validate())
+    }
+    func testHostBuildDoesNotGateExactDeviceMutationReadback() throws {
+        let value = try plan()
+        device.report = device.copy(frameworkVersion: "1818.13.1")
+        XCTAssertEqual(try execute(value.planSHA256).journal.phase, .independentlyVerified)
+        XCTAssertTrue(device.calls.contains("unmount:" + id))
+        XCTAssertTrue(device.calls.contains("mount:candidate"))
+        XCTAssertEqual(device.report.frameworkVersion, "1818.13.1")
     }
     func testInterruptedRecoveryCanBeExplicitlyRestartedWithoutReplayingApply() throws {
         let value = try plan(); device.failMount = true
