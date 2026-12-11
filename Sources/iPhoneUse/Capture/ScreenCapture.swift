@@ -533,8 +533,12 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
     /// distinguishable. Status polling never starts new screenshot work.
     func retryIdentityVerification() {
         let job: (UInt64, [String: ScreenCaptureSource])? = lock.withLock {
-            guard !isStopped, !sources.isEmpty,
-                verificationState == .failed || verificationState == .unavailable
+            guard !isStopped, !sources.isEmpty else { return nil }
+            if verificationState == .singleDevice {
+                guard !opaqueUSBBindingCandidate(sources: sources, topology: usbTopology).isEmpty else { return nil }
+                return (identityGeneration, sources)
+            }
+            guard verificationState == .failed || verificationState == .unavailable
                     || verificationState == .partiallyVerified
             else { return nil }
             identityGeneration &+= 1
@@ -933,9 +937,9 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
     private func captureFirstFrame(from source: ScreenCaptureSource) {
         onScreensChanged?()
         let job: (UInt64, [String: ScreenCaptureSource])? = lock.withLock {
-            guard !isStopped, sources[source.id] === source,
-                verificationState != .singleDevice, verificationState != .verified
-            else { return nil }
+            guard !isStopped, sources[source.id] === source, verificationState != .verified else { return nil }
+            if verificationState == .singleDevice,
+                opaqueUSBBindingCandidate(sources: sources, topology: usbTopology).isEmpty { return nil }
             return (identityGeneration, sources)
         }
         guard let job else { return }
@@ -962,6 +966,19 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
         }
     }
 
+    /// In a single-phone topology the registry serial is a candidate for an
+    /// unbound capture UUID. Only an independent frame match can persist it.
+    private func opaqueUSBBindingCandidate(
+        sources: [String: ScreenCaptureSource], topology: USBValeriaConfigurator.IOSUSBTopologyObservation?
+    ) -> [String: String] {
+        guard sources.count == 1, let (id, source) = sources.first, source.isDeviceConnected, source.hasFrame,
+              USBValeriaConfigurator.isOpaqueCaptureUUID(id), USBPhysicalIdentity.shared.knownUDID(for: id) == nil,
+              case .observed(let attached) = topology,
+              let pin = attached.singleDevice, source.pinnedUSBDevice == pin,
+              let serial = pin.serial, let udid = NativeDDIInspection.canonicalUDID(serial) else { return [:] }
+        return [id: udid]
+    }
+
     private func verifyIdentity(
         generation: UInt64, sources: [String: ScreenCaptureSource], recoveryAttempt: Int
     ) {
@@ -971,6 +988,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             return (stableMappings(), usbTopology)
         }
         guard let (retained, topology) = snapshot else { return }
+        let candidates = opaqueUSBBindingCandidate(sources: sources, topology: topology)
         let runs = sources.mapValues(\.captureRun)
         let sizes = sources.compactMapValues(\.size)
         let reserved = Set(retained.values)
@@ -983,7 +1001,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 physicalIDs: sources.keys.sorted(),
                 sourceImages: { sources.compactMapValues { $0.identityImage() } },
                 isCurrent: isCurrent, retained: retained, reportEvidence: { evidence = $0 },
-                screenshotTimeout: recoveryAttempt == 0 ? 3 : 10)
+                screenshotTimeout: recoveryAttempt == 0 ? 3 : 10, candidateUDIDs: candidates)
         } else {
             // A screenshot cannot prove a stream that hasn't produced a frame.
             result = retained.isEmpty ? .failed : .partiallyVerified(retained)
@@ -1006,17 +1024,27 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             let previousSessions = screens.mapValues(ObjectIdentifier.init)
             let previousVerified = verifiedScreenIDs
             defer {
-                changed = previousState != verificationState || previousVerified != verifiedScreenIDs
+                changed = changed || previousState != verificationState || previousVerified != verifiedScreenIDs
                     || previousSessions != screens.mapValues(ObjectIdentifier.init)
             }
             guard sources.mapValues(\.captureRun) == runs, sources.compactMapValues(\.size) == sizes,
-                stableMappings() == retained
+                stableMappings() == retained, usbTopology == topology
             else {
                 // Never commit screenshots across a capture restart or a change
                 // in retained proof. No stale completion can reopen the gate.
+                if verificationState == .singleDevice { return nil }
                 rebuildScreens(mapping: [:])
                 verificationState = verifiedScreenIDs.isEmpty ? .pending : .partiallyVerified
                 return (CaptureIdentityRecovery.delay(attempt: recoveryAttempt), min(2, recoveryAttempt + 1))
+            }
+            var learnedBinding = false
+            for (id, udid) in candidates where evidence.independent[id] == id {
+                learnedBinding = USBPhysicalIdentity.shared.learn(identity: id, udid: udid) || learnedBinding
+            }
+            if verificationState == .singleDevice, !candidates.isEmpty {
+                if learnedBinding { changed = true }
+                // A failed native verification must not change single-device capture.
+                return nil
             }
             let routes = currentUSBRoutes()
             for id in evidence.contradicted { provenRoutes[id] = nil }

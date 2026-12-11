@@ -53,9 +53,9 @@ MobileDevice `1860.2.5.100.2`.
   unmount even with Xcode closed. USB HID was observed to remain ready with no
   personalized image listed; the installer still replaced it correctly.
 - The macOS 27 screen-capture identity is an opaque CoreMediaIO UUID. The app
-  resolves it to the exact UDID before any native call: a lone attached device is
-  bound and persisted; with several attached phones and no learned binding,
-  native USB stays gated rather than guessing by name or order.
+  resolves it to an exact UDID. The follow-up changes first binding to require
+  independent screenshot/frame verification and keep the binding across detach.
+  The revised flow still needs hardware acceptance.
 - DDI replace flow on macOS 27: the same implementation behind **Enable USB
   control…** (`--ddi-setup-install`) unmounted the host auto-mounted
   `27A9275 / 651.13.5`, mounted the pinned `27B52 / 651.32`, passed independent

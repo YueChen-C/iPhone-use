@@ -44,15 +44,15 @@ final class USBPhysicalIdentityTests: XCTestCase {
         XCTAssertEqual(devices.calls, 0, "A UDID-shaped identity is already physical")
     }
 
-    func testLoneAttachedDeviceBindsAnOpaqueCaptureIdentityOnce() throws {
+    func testLoneAttachedDeviceNeedsIndependentBinding() throws {
         let devices = DeviceList(.success([udid.lowercased()]))
         let store = MemoryStore()
         let resolver = makeResolver(devices: devices, store: store)
+        XCTAssertThrowsError(try resolver.udid(for: opaque))
+        XCTAssertEqual(store.saves, 0)
+        XCTAssertTrue(resolver.learn(identity: opaque, udid: udid))
         XCTAssertEqual(try resolver.udid(for: opaque), udid)
-        XCTAssertEqual(store.values[opaque], udid)
         XCTAssertEqual(store.saves, 1)
-        // Same result within the cache window without another enquiry.
-        XCTAssertEqual(try resolver.udid(for: opaque), udid)
         XCTAssertEqual(devices.calls, 1)
     }
 
@@ -76,21 +76,18 @@ final class USBPhysicalIdentityTests: XCTestCase {
         let resolver = makeResolver(devices: devices, store: store)
         XCTAssertEqual(try resolver.udid(for: opaque), udid)
         XCTAssertEqual(store.saves, 0)
-        // A detached binding is dropped and never reused: with two attached
-        // devices the identity is ambiguous again rather than re-targeted by
-        // name or order.
-        devices.result = .success([secondUDID, "00008101-0018242C340000AA"])
-        resolver.invalidate()
-        XCTAssertThrowsError(try resolver.udid(for: opaque))
-        XCTAssertFalse(store.values.keys.contains(opaque), "A detached binding must not linger")
-        XCTAssertEqual(store.saves, 1)
-
-        // Re-learning while the same phone is attached alone overwrites the
-        // dropped binding with its current exact UDID.
         devices.result = .success([secondUDID])
         resolver.invalidate()
-        XCTAssertEqual(try resolver.udid(for: opaque), secondUDID)
-        XCTAssertEqual(store.values[opaque], secondUDID)
+        XCTAssertThrowsError(try resolver.udid(for: opaque))
+        XCTAssertFalse(resolver.learn(identity: opaque, udid: secondUDID))
+        XCTAssertEqual(store.values[opaque], udid)
+        XCTAssertEqual(store.saves, 0)
+        let restarted = makeResolver(devices: devices, store: store)
+        XCTAssertThrowsError(try restarted.udid(for: opaque))
+
+        devices.result = .success([secondUDID, udid])
+        restarted.invalidate()
+        XCTAssertEqual(try restarted.udid(for: opaque), udid)
     }
 
     func testDeviceListingFailureFailsClosedForOpaqueIdentities() throws {
@@ -145,9 +142,10 @@ final class USBPhysicalIdentityTests: XCTestCase {
         XCTAssertEqual(store.values[opaque], udid)
         // Bounded store: adding beyond the cap never grows without limit.
         for index in 0..<(USBPhysicalIdentityFileStore.maximumBindings + 8) {
-            XCTAssertTrue(resolver.learn(identity: "capture-\(index)", udid: udid))
+            _ = resolver.learn(identity: "capture-\(index)", udid: udid)
         }
-        XCTAssertLessThanOrEqual(store.values.count, USBPhysicalIdentityFileStore.maximumBindings)
+        XCTAssertEqual(store.values.count, USBPhysicalIdentityFileStore.maximumBindings)
+        XCTAssertEqual(store.values[opaque], udid, "Eviction must not reopen an existing binding")
     }
 }
 
@@ -185,10 +183,18 @@ final class USBPhysicalIdentityFileStoreTests: XCTestCase {
         XCTAssertTrue(USBPhysicalIdentityFileStore(file: file).load().isEmpty)
     }
 
+    func testOldBindingsLearnedByDeviceCountAreIgnored() throws {
+        let payload = """
+            {"schemaVersion":1,"bindings":{"\(capture)":"\(udid)"}}
+            """
+        try Data(payload.utf8).write(to: file)
+        XCTAssertTrue(USBPhysicalIdentityFileStore(file: file).load().isEmpty)
+    }
+
     func testInvalidEntriesAreDroppedIndividually() throws {
         let invalidKey = capture.replacingOccurrences(of: "55", with: "66")
         let payload = """
-            {"schemaVersion":1,"bindings":{
+            {"schemaVersion":2,"bindings":{
               "\(capture)":"\(udid)",
               "name":"\(udid)",
               "": "\(udid)",

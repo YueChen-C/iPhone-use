@@ -7,17 +7,22 @@ enum DDIManagementCLI {
     enum Command: Equatable {
         case inspect(String)
         case devices
+        case productVersion(String)
         case preflight(bundle: String, receipt: String, product: String)
         case plan(device: String, candidate: String, candidateReceipt: String, baseline: String, baselineReceipt: String, directory: String)
         case status(String)
         case recovery
         case execute(directory: String, confirmation: String, restore: Bool)
     }
-    static let usage = "Usage: iphone-use ddi devices | ddi inspect FULL_USB_UDID | ddi preflight ABS_BUNDLE ABS_RECEIPT PRODUCT_TYPE | ddi plan FULL_USB_UDID ABS_CANDIDATE ABS_RECEIPT ABS_BASELINE ABS_RECEIPT ABS_NEW_TRANSACTION | ddi status ABS_TRANSACTION | ddi recovery | ddi apply|restore ABS_TRANSACTION --confirm PLAN_SHA256 --acknowledge-source-risk"
+    static let usage = "Usage: iphone-use ddi devices | ddi product-version FULL_USB_UDID | ddi inspect FULL_USB_UDID | ddi preflight ABS_BUNDLE ABS_RECEIPT PRODUCT_TYPE | ddi plan FULL_USB_UDID ABS_CANDIDATE ABS_RECEIPT ABS_BASELINE ABS_RECEIPT ABS_NEW_TRANSACTION | ddi status ABS_TRANSACTION | ddi recovery | ddi apply|restore ABS_TRANSACTION --confirm PLAN_SHA256 --acknowledge-source-risk"
 
     static func parse(_ arguments: [String]) throws -> Command {
         if arguments == ["recovery"] { return .recovery }
         if arguments == ["devices"] { return .devices }
+        if arguments.count == 2, arguments[0] == "product-version" {
+            try NativeDDIInspection.validateIdentity(arguments[1])
+            return .productVersion(arguments[1])
+        }
         if arguments.count == 2, arguments[0] == "inspect" {
             try NativeDDIInspection.validateIdentity(arguments[1])
             return .inspect(arguments[1])
@@ -59,6 +64,9 @@ enum DDIManagementCLI {
             case .devices:
                 alarm(30)
                 result = try encoder.encode(USBDeviceInventory(devices: NativeDDIInspection.attachedDevices()))
+            case .productVersion(let physicalID):
+                alarm(30)
+                result = try encoder.encode(NativeDDIInspection.productVersion(physicalID: physicalID))
             case .inspect(let physicalID):
                 alarm(30)
                 result = try encoder.encode(NativeDDIInspection.inspect(physicalID: physicalID))

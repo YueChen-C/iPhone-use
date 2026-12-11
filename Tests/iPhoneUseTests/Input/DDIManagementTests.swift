@@ -319,6 +319,22 @@ final class DDIManagementTests: XCTestCase {
         }
         XCTAssertThrowsError(try DDIManagementCLI.parse(["preflight", "relative", "/source.json", product]))
     }
+    func testUSBProductVersionQueryDoesNotRequireMountedImageMetadata() throws {
+        let id = "12345678-1234567890ABCDEF"
+        let request = DDIReviewRequest.productVersion(id.lowercased())
+        XCTAssertEqual(try request.arguments(), ["ddi", "product-version", id.lowercased()])
+        let executable = URL(fileURLWithPath: "/iphone-use")
+        var reply: [String: Any] = ["physicalID": id, "productVersion": "27.2.1",
+                                    "inputSent": false, "deviceMutation": false]
+        func decodeReply() throws -> DDIReviewResult {
+            try DDIReviewResult(data: JSONSerialization.data(withJSONObject: reply),
+                                request: request, executable: executable)
+        }
+        XCTAssertNoThrow(try decodeReply())
+        reply["physicalID"] = "12345678-1234567890ABCDE0"
+        XCTAssertThrowsError(try decodeReply())
+    }
+
     func testReceiptFileReadbackAndSymlinkRejected() throws {
         let path = root.appendingPathComponent("source.json")
         try JSONEncoder().encode(receipt()).write(to: path)

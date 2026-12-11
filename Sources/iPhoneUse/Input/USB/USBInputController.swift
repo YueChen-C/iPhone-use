@@ -232,6 +232,7 @@ final class USBInputController {
         // One read-only inspection per capture lifetime, off AppKit/video paths.
         // This also applies in quiet mode, before any workbench is opened.
         for screen in ScreenCaptureManager.shared.all {
+            guard USBPhysicalIdentity.shared.knownUDID(for: screen.id) != nil else { continue }
             let inspect = lock.withLock { () -> Bool in
                 guard !stopped, selectionRequests[screen.id] == nil,
                       defaultInspections[screen.id] != screen.associationIdentity else { return false }

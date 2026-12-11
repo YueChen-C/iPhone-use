@@ -64,6 +64,6 @@ enum USBBackendCompatibility {
 
     private static func inspectVersion(physicalID: String) throws -> String {
         guard let executable = Bundle.main.executableURL else { throw Failure.unavailable }
-        return try DDIReviewClient(executable: executable).run(.inspect(physicalID)).json
+        return try DDIReviewClient(executable: executable).run(.productVersion(physicalID)).json
     }
 }

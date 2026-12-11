@@ -42,13 +42,14 @@ final class USBPhysicalIdentity {
     static let shared = USBPhysicalIdentity()
     func udid(for identity: String) throws -> String { identity }
     func resolvedUDID(for identity: String) -> String? { identity }
+    func knownUDID(for identity: String) -> String? { identity }
     func invalidate() {}
     @discardableResult func learn(identity: String, udid: String) -> Bool { false }
 }
 
 // Only the native metadata-read boundary is simulated. The real compatibility
 // policy, localized errors and controller admission remain under test.
-enum DDIReviewRequest { case inspect(String) }
+enum DDIReviewRequest { case productVersion(String) }
 struct DDIReviewResult { let json: String }
 struct DDIReviewClient {
     init(executable: URL) {}
@@ -57,7 +58,7 @@ struct DDIReviewClient {
                         "button-release-failure": "26.5", "ios15": "15.4", "ios16": "16.7.12",
                         "ios17": "17.0", "unknown-version": "unknown"]
         let id: String
-        switch request { case .inspect(let value): id = value }
+        switch request { case .productVersion(let value): id = value }
         guard let version = versions[id] else { throw AXDTX.Failure("fixture inspection unavailable") }
         let data = try JSONSerialization.data(withJSONObject: ["productVersion": version])
         return DDIReviewResult(json: String(decoding: data, as: UTF8.self))
@@ -193,11 +194,12 @@ enum USBTouchWire {
     }
 }
 enum CoreDeviceTouchBroker {
-    static func withSession(physicalID: String, _ body: (String, DispatchQueue, String, String) throws -> Void) throws {
-        try body(physicalID, DispatchQueue(label: "fixture-broker"), physicalID, "fixture")
+    enum Dialect { case legacy }
+    static func withSession(physicalID: String, _ body: (String, DispatchQueue, String, String, Dialect) throws -> Void) throws {
+        try body(physicalID, DispatchQueue(label: "fixture-broker"), physicalID, "fixture", .legacy)
     }
     static func connect(_ name: String, service: String, queue: DispatchQueue,
-                        deviceIdentifier: String, version: String) throws -> USBRemoteXPC {
+                        deviceIdentifier: String, version: String, dialect: Dialect) throws -> USBRemoteXPC {
         if name == USBHardwareButton.service, deviceIdentifier == "without-buttons" {
             throw USBPreparationFailure(.serviceUnavailable, "fixture Indigo absent")
         }

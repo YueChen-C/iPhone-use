@@ -31,24 +31,15 @@ enum CoreDeviceTouchBroker {
         }
     }
 
-    /// CoreDevice request dialect. macOS 26 (CoreDevice 397.24) dispatches a
-    /// feature straight to its action; macOS 27 (CoreDevice 651.x) requires the
-    /// explicit `CoreDevice.actionIdentifier` and a `requirements` assertion
-    /// schema. Verified on installed 397.24 and 651.13.5.
+    /// Request encodings for the two observed device snapshot layouts.
     enum Dialect: String, Equatable {
         case legacy
         case actionIdentifier
     }
 
-    static let legacyVersions: Set<String> = ["397.24"]
-    static let actionIdentifierMajor = "651"
-
-    static func dialect(forInstalledVersion version: String) throws -> Dialect {
-        if legacyVersions.contains(version) { return .legacy }
-        if version.hasPrefix(actionIdentifierMajor + ".") { return .actionIdentifier }
-        throw USBPreparationFailure(
-            .hostUnsupported,
-            "Broker dialect verified only for installed CoreDevice397.24 or 651.13.5; refusing to guess for \(version)")
+    struct DeviceIdentity: Equatable {
+        let udid: String
+        let dialect: Dialect
     }
 
     static func featureRequest(_ feature: String, action: String?, input: xpc_object_t,
@@ -120,11 +111,11 @@ enum CoreDeviceTouchBroker {
         guard xpc_get_type(message) == XPC_TYPE_DICTIONARY,
               let type = xpc_dictionary_get_string(message, "mangledTypeName"),
               fulfilledTypeNames.contains(String(cString: type)),
-              let value = xpc_dictionary_get_value(message, "value"),
+              let value = xpc_dictionary_get_value(message, "value"), xpc_get_type(value) == XPC_TYPE_DICTIONARY,
               let identifier = xpc_dictionary_get_value(value, "identifier"),
               xpc_get_type(identifier) == XPC_TYPE_UUID, let assertionBytes = xpc_uuid_get_bytes(identifier),
-              let snapshot = xpc_dictionary_get_value(value, "updatedSnapshot"),
-              let info = xpc_dictionary_get_value(snapshot, "deviceInfo"),
+              let snapshot = xpc_dictionary_get_value(value, "updatedSnapshot"), xpc_get_type(snapshot) == XPC_TYPE_DICTIONARY,
+              let info = xpc_dictionary_get_value(snapshot, "deviceInfo"), xpc_get_type(info) == XPC_TYPE_DICTIONARY,
               let device = xpc_dictionary_get_value(info, "identifier"),
               xpc_get_type(device) == XPC_TYPE_UUID, let deviceBytes = xpc_uuid_get_bytes(device),
               NSUUID(uuidBytes: deviceBytes).uuidString.caseInsensitiveCompare(deviceIdentifier) == .orderedSame else {
@@ -133,32 +124,44 @@ enum CoreDeviceTouchBroker {
         return NSUUID(uuidBytes: assertionBytes).uuidString
     }
 
-    /// The device identity is a top-level `udid` string on CoreDevice 397.24 and
-    /// a descriptor entry inside `deviceInfo.values` on 651.x. Never fall back
-    /// to the device name, a prefix or the CoreDevice identifier.
-    static func deviceUDID(_ info: xpc_object_t?) -> String? {
+    /// The exact device's snapshot suggests which request encoding to try.
+    /// A snapshot alone does not establish that the broker can prepare input.
+    static func deviceIdentity(_ info: xpc_object_t?) -> DeviceIdentity? {
         guard let info, xpc_get_type(info) == XPC_TYPE_DICTIONARY else { return nil }
-        if let udid = xpc_dictionary_get_string(info, "udid") { return String(cString: udid) }
-        guard let values = xpc_dictionary_get_value(info, "values"), xpc_get_type(values) == XPC_TYPE_ARRAY else {
-            return nil
+        let legacy = xpc_dictionary_get_value(info, "udid")
+        let legacyUDID = legacy.flatMap(canonicalUDID)
+        guard legacy == nil || legacyUDID != nil else { return nil }
+        if let values = xpc_dictionary_get_value(info, "values") {
+            guard xpc_get_type(values) == XPC_TYPE_ARRAY else { return nil }
+            var descriptorUDID: String?
+            let valid = xpc_array_apply(values) { _, entry in
+                guard xpc_get_type(entry) == XPC_TYPE_DICTIONARY,
+                      let descriptor = xpc_dictionary_get_value(entry, "descriptorIdentifier"),
+                      xpc_get_type(descriptor) == XPC_TYPE_DICTIONARY,
+                      let key = xpc_dictionary_get_string(descriptor, "key"),
+                      String(cString: key) == "udid" else { return true }
+                guard let value = xpc_dictionary_get_value(entry, "value"), let udid = canonicalUDID(value),
+                      descriptorUDID == nil, legacyUDID == nil || legacyUDID == udid else { return false }
+                descriptorUDID = udid
+                return true
+            }
+            guard valid else { return nil }
+            if let descriptorUDID { return DeviceIdentity(udid: descriptorUDID, dialect: .actionIdentifier) }
         }
-        var found: String?
-        xpc_array_apply(values) { _, entry in
-            guard xpc_get_type(entry) == XPC_TYPE_DICTIONARY,
-                  let descriptor = xpc_dictionary_get_value(entry, "descriptorIdentifier"),
-                  let key = xpc_dictionary_get_string(descriptor, "key"),
-                  String(cString: key) == "udid",
-                  let value = xpc_dictionary_get_value(entry, "value"),
-                  xpc_get_type(value) == XPC_TYPE_STRING,
-                  let text = xpc_string_get_string_ptr(value)
-            else { return true }
-            found = String(cString: text)
-            return false
-        }
-        return found
+        return legacyUDID.map { DeviceIdentity(udid: $0, dialect: .legacy) }
     }
 
-    static func withSession(physicalID: String, body: (xpc_connection_t, DispatchQueue, String, String) throws -> Void) throws {
+    private static func canonicalUDID(_ object: xpc_object_t) -> String? {
+        guard xpc_get_type(object) == XPC_TYPE_STRING,
+              let raw = xpc_string_get_string_ptr(object) else { return nil }
+        return NativeDDIInspection.canonicalUDID(String(cString: raw))
+    }
+
+    static func withSession(physicalID: String,
+                            body: (xpc_connection_t, DispatchQueue, String, String, Dialect) throws -> Void) throws {
+        guard let targetUDID = NativeDDIInspection.canonicalUDID(physicalID) else {
+            throw USBPreparationFailure(.identityUnavailable, "USB control requires a full USB UDID")
+        }
         let path = "/Library/Developer/PrivateFrameworks/CoreDevice.framework"
         guard let bundle = Bundle(path: path),
               let version = bundle.infoDictionary?["CFBundleVersion"] as? String,
@@ -167,13 +170,13 @@ enum CoreDeviceTouchBroker {
               let initialize = dlsym(library, "_coredevice_xpc_init_services") else {
             throw USBPreparationFailure(.hostUnavailable, "Installed CoreDevice broker registration symbols are unavailable")
         }
-        // Registration stores process-global callbacks: keep the framework loaded
-        // until this short-lived diagnostic exits rather than dlclose underneath it.
+        // These private signatures are assumptions made only inside the isolated
+        // USB worker. Symbols alone cannot establish ABI compatibility. Keep the
+        // framework loaded for the lifetime of the worker and its callbacks.
         typealias AddBundle = @convention(c) (AnyObject) -> Void
         typealias Initialize = @convention(c) () -> Void
         unsafeBitCast(add, to: AddBundle.self)(bundle)
         unsafeBitCast(initialize, to: Initialize.self)()
-        let dialect = try dialect(forInstalledVersion: version)
 
         let queue = DispatchQueue(label: "iphone-use.native-usb-touch.broker")
         let service = xpc_connection_create("com.apple.CoreDevice.CoreDeviceService", queue)
@@ -184,8 +187,10 @@ enum CoreDeviceTouchBroker {
                 snapshotBox.put(event); checkedIn.signal(); return
             }
             var message = event
-            if let value = xpc_dictionary_get_value(event, "value"),
-               let request = xpc_dictionary_get_value(value, "request") { message = request }
+            if let value = xpc_dictionary_get_value(event, "value"), xpc_get_type(value) == XPC_TYPE_DICTIONARY,
+               let request = xpc_dictionary_get_value(value, "request"), xpc_get_type(request) == XPC_TYPE_DICTIONARY {
+                message = request
+            }
             if let type = xpc_dictionary_get_string(message, "mangledTypeName"),
                String(cString: type) == "CoreDevice.DeviceManagerCheckInCompleteEvent" {
                 snapshotBox.put(message); checkedIn.signal()
@@ -208,25 +213,26 @@ enum CoreDeviceTouchBroker {
             throw AXDTX.Failure("Broker check-in timed out; capability result inconclusive; no touch sent")
         }
         guard xpc_get_type(snapshot) == XPC_TYPE_DICTIONARY,
-              let value = xpc_dictionary_get_value(snapshot, "value"),
+              let value = xpc_dictionary_get_value(snapshot, "value"), xpc_get_type(value) == XPC_TYPE_DICTIONARY,
               let devices = xpc_dictionary_get_value(value, "initialDeviceSnapshots"),
               xpc_get_type(devices) == XPC_TYPE_ARRAY else {
             let description = xpc_copy_description(snapshot)
             defer { free(description) }
             throw AXDTX.Failure("Broker check-in unavailable: \(String(cString: description)); no touch sent")
         }
-        var matches: [String] = []
+        var matches: [(identifier: String, dialect: Dialect)] = []
         xpc_array_apply(devices) { _, device in
-            if let info = xpc_dictionary_get_value(device, "deviceInfo"),
-               let udid = deviceUDID(info), NativeDDIInspection.sameIdentity(udid, physicalID),
+            if xpc_get_type(device) == XPC_TYPE_DICTIONARY,
+               let info = xpc_dictionary_get_value(device, "deviceInfo"),
+               let identity = deviceIdentity(info), identity.udid == targetUDID,
                let key = xpc_dictionary_get_value(info, "identifier"),
                xpc_get_type(key) == XPC_TYPE_UUID, let bytes = xpc_uuid_get_bytes(key) {
-                matches.append(NSUUID(uuidBytes: bytes).uuidString)
+                matches.append((NSUUID(uuidBytes: bytes).uuidString, identity.dialect))
             }
             return true
         }
-        guard matches.count == 1, let deviceIdentifier = matches.first else {
-            throw USBPreparationFailure(.identityUnavailable, "USB physical identity unavailable or ambiguous; no device fallback")
+        guard matches.count == 1, let (deviceIdentifier, dialect) = matches.first else {
+            throw USBPreparationFailure(.identityUnavailable, "USB broker snapshot has no unique match in a supported layout")
         }
         // Fulfilment arrives on an endpoint, not as the action reply (which is
         // delayed until release). Keep our listener/peers alive for the sockets.
@@ -265,15 +271,14 @@ enum CoreDeviceTouchBroker {
         guard let value = xpc_dictionary_get_value(reply, "value"),
               let updated = xpc_dictionary_get_value(value, "updatedSnapshot"),
               let info = xpc_dictionary_get_value(updated, "deviceInfo"),
-              let udid = deviceUDID(info), NativeDDIInspection.sameIdentity(udid, physicalID) else {
+              let identity = deviceIdentity(info), identity.udid == targetUDID else {
             throw USBPreparationFailure(.identityMismatch, "USB assertion physical identity mismatch")
         }
-        try body(service, queue, deviceIdentifier, version)
+        try body(service, queue, deviceIdentifier, version, dialect)
     }
 
     static func connect(_ name: String, service: xpc_connection_t, queue: DispatchQueue,
-                        deviceIdentifier: String, version: String) throws -> USBRemoteXPC {
-        let dialect = try dialect(forInstalledVersion: version)
+                        deviceIdentifier: String, version: String, dialect: Dialect) throws -> USBRemoteXPC {
         let input = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(input, "serviceName", name)
         let request = featureRequest(
@@ -289,6 +294,10 @@ enum CoreDeviceTouchBroker {
               xpc_get_type(output) == XPC_TYPE_DICTIONARY else {
             throw USBPreparationFailure(.serviceUnavailable, "USB service unavailable; check DDI capability: \(name)")
         }
-        return try USBRemoteXPC(socket: AXSocket(taking: xpc_dictionary_dup_fd(output, "fileDescriptor")))
+        let descriptor = xpc_dictionary_dup_fd(output, "fileDescriptor")
+        guard descriptor >= 0 else {
+            throw USBPreparationFailure(.serviceUnavailable, "USB broker returned no valid service socket for \(name)")
+        }
+        return try USBRemoteXPC(socket: AXSocket(taking: descriptor))
     }
 }

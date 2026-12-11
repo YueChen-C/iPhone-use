@@ -5,7 +5,7 @@ import Foundation
 /// transaction mutations use the same exact-device binding in a local CLI.
 enum NativeDDIInspection {
     /// Private MobileDevice framework versions whose ABI was independently
-    /// verified for the calls below. macOS 26 shipped `1827.100.17.100.1`;
+    /// verified for mounted-image inspection. macOS 26 shipped `1827.100.17.100.1`;
     /// macOS 27.0 ships `1860.2.5.100.2` (same subscribe, connect, pairing,
     /// `AMDeviceCopyValue` and mounted-image reply shapes). Any other version
     /// still fails closed instead of guessing at an unverified private ABI.
@@ -41,6 +41,12 @@ enum NativeDDIInspection {
         let productType: String?
         let productVersion: String?
         let productBuild: String?
+    }
+    struct ProductVersionReport: Encodable {
+        let physicalID: String
+        let productVersion: String
+        let inputSent = false
+        let deviceMutation = false
     }
     struct Report: Encodable {
         let physicalID: String
@@ -131,40 +137,62 @@ enum NativeDDIInspection {
         try withDevice(physicalID: physicalID) { _, _, report in report }
     }
 
-    static func withDevice<T>(physicalID: String, _ body: (UnsafeMutableRawPointer, UnsafeRawPointer, Report) throws -> T) throws -> T {
-        try validateIdentity(physicalID)
-        guard let canonicalID = canonicalUDID(physicalID) else {
-            throw DDIManagementError("DDI inspection requires a canonical full USB UDID")
+    static func productVersion(physicalID: String) throws -> ProductVersionReport {
+        try withTrustedUSBDevice(physicalID: physicalID, read: { value in try value("ProductVersion") }) {
+            _, _, udid, version in ProductVersionReport(physicalID: udid, productVersion: version)
         }
-        #if !arch(arm64)
-        throw DDIManagementError("Native DDI ABI has only been verified on arm64")
-        #else
+    }
+
+    static func withDevice<T>(physicalID: String, _ body: (UnsafeMutableRawPointer, UnsafeRawPointer, Report) throws -> T) throws -> T {
         try validateFramework()
         let installedFrameworkVersion = installedFrameworkVersion() ?? "unknown"
+        return try withTrustedUSBDevice(physicalID: physicalID, read: { value in
+            try (value("ProductType"), value("ProductVersion"), value("BuildVersion"))
+        }) { library, device, udid, metadata in
+            let (product, version, build) = metadata
+            let mounted = try symbol(library, "AMDeviceCopyMountedDevicesList", Mounted.self)
+            var code: Int32 = 0
+            let object = mounted(device, &code)?.takeRetainedValue()
+            try check(code, "DDI mounted image inspection")
+            let images = try mountedImages(object)
+            let report = Report(physicalID: udid, productType: product, productVersion: version,
+                                productBuild: build, mountedImages: images, frameworkVersion: installedFrameworkVersion)
+            return try body(library, device, report)
+        }
+    }
+
+    private static func check(_ code: Int32, _ action: String) throws {
+        guard code == 0 else { throw DDIManagementError("\(action): 0x\(String(UInt32(bitPattern: code), radix: 16))") }
+    }
+
+    // Basic metadata is read in a bounded child using an already trusted USB
+    // session. The caller can inspect mounted images after that session closes.
+    private static func withTrustedUSBDevice<Values, T>(
+        physicalID: String, read: ((String) throws -> String) throws -> Values,
+        _ body: (UnsafeMutableRawPointer, UnsafeRawPointer, String, Values) throws -> T
+    ) throws -> T {
+        guard let canonicalID = canonicalUDID(physicalID) else {
+            throw DDIManagementError("USB metadata requires a full USB UDID")
+        }
+        #if !arch(arm64)
+        throw DDIManagementError("Native USB metadata ABI has only been verified on arm64")
+        #else
         guard let library = dlopen(frameworkPath + "/MobileDevice", RTLD_NOW | RTLD_LOCAL) else {
             throw DDIManagementError("Apple MobileDevice framework unavailable")
         }
         defer { dlclose(library) }
-        func symbol<Function>(_ name: String, _: Function.Type) throws -> Function {
-            guard let address = dlsym(library, name) else { throw DDIManagementError("Missing native DDI symbol: \(name)") }
-            return unsafeBitCast(address, to: Function.self)
-        }
-        let subscribe = try symbol("AMDeviceNotificationSubscribe", Subscribe.self)
-        let unsubscribe = try symbol("AMDeviceNotificationUnsubscribe", Unsubscribe.self)
-        let list = try symbol("AMDCreateDeviceList", List.self)
-        let identifier = try symbol("AMDeviceCopyDeviceIdentifier", Identifier.self)
-        let interface = try symbol("AMDeviceGetInterfaceType", DeviceCall.self)
-        let connect = try symbol("AMDeviceConnect", DeviceCall.self)
-        let disconnect = try symbol("AMDeviceDisconnect", DeviceCall.self)
-        let paired = try symbol("AMDeviceIsPaired", DeviceCall.self)
-        let validate = try symbol("AMDeviceValidatePairing", DeviceCall.self)
-        let start = try symbol("AMDeviceStartSession", DeviceCall.self)
-        let stop = try symbol("AMDeviceStopSession", DeviceCall.self)
-        let copyValue = try symbol("AMDeviceCopyValue", CopyValue.self)
-        let mounted = try symbol("AMDeviceCopyMountedDevicesList", Mounted.self)
-        func check(_ code: Int32, _ action: String) throws {
-            guard code == 0 else { throw DDIManagementError("\(action): 0x\(String(UInt32(bitPattern: code), radix: 16))") }
-        }
+        let subscribe = try symbol(library, "AMDeviceNotificationSubscribe", Subscribe.self)
+        let unsubscribe = try symbol(library, "AMDeviceNotificationUnsubscribe", Unsubscribe.self)
+        let list = try symbol(library, "AMDCreateDeviceList", List.self)
+        let identifier = try symbol(library, "AMDeviceCopyDeviceIdentifier", Identifier.self)
+        let interface = try symbol(library, "AMDeviceGetInterfaceType", DeviceCall.self)
+        let connect = try symbol(library, "AMDeviceConnect", DeviceCall.self)
+        let disconnect = try symbol(library, "AMDeviceDisconnect", DeviceCall.self)
+        let paired = try symbol(library, "AMDeviceIsPaired", DeviceCall.self)
+        let validate = try symbol(library, "AMDeviceValidatePairing", DeviceCall.self)
+        let start = try symbol(library, "AMDeviceStartSession", DeviceCall.self)
+        let stop = try symbol(library, "AMDeviceStopSession", DeviceCall.self)
+        let copyValue = try symbol(library, "AMDeviceCopyValue", CopyValue.self)
         var subscription: UnsafeMutableRawPointer?
         try check(subscribe({ _, _ in }, 0, 0, nil, &subscription), "DDI USB discovery")
         defer { if let subscription { _ = unsubscribe(subscription) } }
@@ -195,16 +223,10 @@ enum NativeDDIInspection {
                 }
                 return result
             }
-            let product = try value("ProductType"), version = try value("ProductVersion"), build = try value("BuildVersion")
+            let metadata = try read(value)
             try check(stop(device), "DDI stop inspection session"); sessionOpen = false
             try check(disconnect(device), "DDI disconnect inspection session"); connected = false
-            var code: Int32 = 0
-            let object = mounted(device, &code)?.takeRetainedValue()
-            try check(code, "DDI mounted image inspection")
-            let images = try mountedImages(object)
-            let report = Report(physicalID: canonicalID, productType: product, productVersion: version,
-                                productBuild: build, mountedImages: images, frameworkVersion: installedFrameworkVersion)
-            return try body(library, device, report)
+            return try body(library, device, canonicalID, metadata)
         }
         #endif
     }
@@ -212,7 +234,6 @@ enum NativeDDIInspection {
     /// Read-only enumeration of attached USB iOS devices for physical identity
     /// resolution. No subscription, session, pairing, input or image mutation.
     static func attachedDevices() throws -> [AttachedDevice] {
-        try validateFramework()
         #if !arch(arm64)
         throw DDIManagementError("Native DDI ABI has only been verified on arm64")
         #else

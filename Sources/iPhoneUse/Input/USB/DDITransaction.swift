@@ -80,9 +80,12 @@ enum DDITransaction {
 
     static func plan(physicalID: String, candidate: DDIBundlePreflight, baseline: DDIBundlePreflight,
                      directory: URL, device: DDITransactionDevice) throws -> Summary {
-        try NativeDDIInspection.validateIdentity(physicalID)
-        let current = try device.inspect(physicalID: physicalID)
-        guard current.physicalID == physicalID, candidate.productType == current.productType,
+        guard let canonicalID = NativeDDIInspection.canonicalUDID(physicalID) else {
+            throw DDIManagementError("DDI plan requires a full USB UDID")
+        }
+        let current = try device.inspect(physicalID: canonicalID)
+        guard NativeDDIInspection.canonicalUDID(current.physicalID) == canonicalID,
+              candidate.productType == current.productType,
               baseline.productType == current.productType else { throw DDIManagementError("DDI plan device/product identity mismatch") }
         let image = try developerImage(current)
         let candidateSnapshot = try snapshot(candidate), baselineSnapshot = try snapshot(baseline)
@@ -91,7 +94,7 @@ enum DDITransaction {
         }
         let store = try DDITransactionStore(root: directory, create: true)
         try store.stage(candidate, name: "candidate"); try store.stage(baseline, name: "baseline")
-        let plan = Plan(schemaVersion: 1, id: UUID(), physicalID: physicalID, productType: current.productType,
+        let plan = Plan(schemaVersion: 1, id: UUID(), physicalID: canonicalID, productType: current.productType,
                         productVersion: current.productVersion, productBuild: current.productBuild,
                         currentImage: image, candidate: candidateSnapshot, baseline: baselineSnapshot,
                         sourcePolicy: sourcePolicy, inputPolicy: inputPolicy, created: Date())
@@ -125,8 +128,11 @@ enum DDITransaction {
         // second valid copy of the payload being discarded.
         if !restore { _ = try validateSnapshot(plan.candidate, name: "candidate", plan: plan, store: store) }
         _ = try validateSnapshot(plan.baseline, name: "baseline", plan: plan, store: store)
+        guard let physicalID = NativeDDIInspection.canonicalUDID(plan.physicalID) else {
+            throw DDIManagementError("DDI plan requires a full USB UDID")
+        }
         let target = restore ? plan.baseline : plan.candidate
-        let current = try device.inspect(physicalID: plan.physicalID)
+        let current = try device.inspect(physicalID: physicalID)
         try validateDevice(current, plan)
         if !restore {
             guard try developerImage(current) == plan.currentImage else {
@@ -158,9 +164,9 @@ enum DDITransaction {
         do {
             try record(restore ? .restoreUnmounting : .unmounting)
             if current.mountedImages.contains(where: { $0.mountPath == "/System/Developer" && $0.isMounted }) {
-                try device.unmount(physicalID: plan.physicalID)
+                try device.unmount(physicalID: physicalID)
             }
-            let unmounted = try device.inspect(physicalID: plan.physicalID)
+            let unmounted = try device.inspect(physicalID: physicalID)
             try validateDevice(unmounted, plan)
             guard !unmounted.mountedImages.contains(where: { $0.mountPath == "/System/Developer" && $0.isMounted }) else {
                 throw DDIManagementError("DDI unmount return was not independently confirmed")
@@ -169,9 +175,9 @@ enum DDITransaction {
             let name = restore ? "baseline" : "candidate"
             let bundle = try validateSnapshot(target, name: name, plan: plan, store: store)
             try record(restore ? .restoring : .mounting)
-            try device.mount(physicalID: plan.physicalID, bundle: bundle)
+            try device.mount(physicalID: physicalID, bundle: bundle)
             try record(restore ? .restoreMounted : .mounted)
-            let mounted = try device.inspect(physicalID: plan.physicalID)
+            let mounted = try device.inspect(physicalID: physicalID)
             try validateDevice(mounted, plan)
             guard matches(try developerImage(mounted), target) else {
                 throw DDIManagementError("DDI mount return was not independently confirmed against build/version/signature")
@@ -228,7 +234,11 @@ enum DDITransaction {
         return url
     }
     private static func validateDevice(_ report: NativeDDIInspection.Report, _ plan: Plan) throws {
-        guard report.physicalID == plan.physicalID, report.productType == plan.productType,
+        // Old journals may preserve lowercase UDIDs. Compare canonical values
+        // without changing the saved plan bytes or its confirmation hash.
+        guard let planUDID = NativeDDIInspection.canonicalUDID(plan.physicalID),
+              NativeDDIInspection.canonicalUDID(report.physicalID) == planUDID,
+              report.productType == plan.productType,
               report.productVersion == plan.productVersion, report.productBuild == plan.productBuild,
               NativeDDIInspection.supportedFrameworkVersions.contains(report.frameworkVersion) else {
             throw DDIManagementError("DDI physical device/OS/host changed; no fallback")

@@ -39,9 +39,11 @@ final class DDIProcessLease {
     /// Hold under a shared lifetime input lease. First mount and same-device
     /// USB workers must not overlap; other phones retain their own sessions.
     func deviceService(physicalID: String, exclusive: Bool) throws -> DDIFileLock {
-        try NativeDDIInspection.validateIdentity(physicalID)
+        guard let canonicalID = NativeDDIInspection.canonicalUDID(physicalID) else {
+            throw DDIManagementError("USB device service requires a full USB UDID")
+        }
         return try DDILocalFile.withDirectory(directory) { root in
-            try DDIFileLock(directory: root, name: "usb-" + physicalID.uppercased() + ".lock",
+            try DDIFileLock(directory: root, name: "usb-" + canonicalID + ".lock",
                             exclusive: exclusive, unavailable: "USB device is busy; retry after setup or input has stopped")
         }
     }

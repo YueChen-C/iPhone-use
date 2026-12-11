@@ -8,17 +8,17 @@ This file records the main changes in each release. Earlier downloads and releas
 
 ### 修复与改进
 
-- 修复 macOS 27（iOS 26）上实验性 USB 原生控制不可用：系统改为用不透明的画面 UUID 表示投屏设备，应用现在会先把它解析成完整 USB UDID，再调用 DDI/CoreDevice 服务；只连接一台手机时自动绑定并持久化，多设备且无既有绑定时保持拒绝而不是猜测。
+- 修复 macOS 27（iOS 26）上实验性 USB 原生控制不可用：系统改为用不透明的画面 UUID 表示投屏设备，应用现在会先把它解析成完整 USB UDID，再调用 DDI/CoreDevice 服务；首次绑定需匹配独立 USB 截图与当前采集帧，拔出手机后保留原绑定。
 - 支持 macOS 27 的 MobileDevice `1860.2.5.100.2`（DDI 检查/安装/挂载）与 CoreDevice `651.13.5`（USB 触控 broker 的 `actionIdentifier` 请求方言与 `requirements.deviceStates` 断言结构），macOS 26 的已验证版本仍保留。
 - 在 macOS 27 真机验证 DDI 替换流程：卸载自动挂载镜像、挂载应用固定 27B52、读回校验与 HID 就绪，重复运行为已安装；修复全新 Mac 上缓存目录尚未创建时安装子进程报错的问题。
-- 新增只读命令 `iphone-use ddi devices`，用于列出已连接 USB iPhone 的完整 UDID。
+- USB 启动根据设备回包选择请求格式。新增 `ddi product-version` 只读查询，避免 USB 启动依赖挂载镜像检查。旧 DDI 恢复计划兼容小写 UDID。
 
 ### Fixed and improved
 
-- Fixed experimental native USB control on macOS 27 with iOS 26: the system now reports an opaque screen-capture UUID instead of a USB UDID, so the app resolves it to the full UDID before any DDI/CoreDevice call. A lone attached phone is bound and persisted; with several phones and no learned binding the app refuses instead of guessing.
+- Fixed experimental native USB control on macOS 27 with iOS 26: the system now reports an opaque screen-capture UUID instead of a USB UDID, so the app resolves it to the full UDID before any DDI/CoreDevice call. A first binding requires an independent USB screenshot match against the current capture frame. Detached phones retain their bindings.
 - Added macOS 27 support for MobileDevice `1860.2.5.100.2` (DDI inspection/install/mount) and CoreDevice `651.13.5` (USB touch broker `actionIdentifier` dialect and `requirements.deviceStates` assertion schema) while keeping the previously verified macOS 26 versions.
 - Verified the macOS 27 DDI replace flow on hardware: unmount the auto-mounted image, mount the pinned `27B52`, independent readback and HID readiness, with a second run reporting already installed. Fixed the install child failing on a fresh Mac before its cache directory existed.
-- Added the read-only `iphone-use ddi devices` command to list attached USB iPhones' full UDIDs.
+- USB preparation selects its request format from the device reply. The read-only `ddi product-version` query separates eligibility from mounted-image inspection. Existing DDI recovery plans with lowercase UDIDs remain usable.
 
 ## [v1.0.2](https://github.com/YueChen-C/iPhone-use/releases/tag/v1.0.2) — 2026-11-04
 

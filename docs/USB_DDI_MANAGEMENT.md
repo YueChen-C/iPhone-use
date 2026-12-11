@@ -119,11 +119,15 @@ The app uses it to resolve its app-level screen identity to a physical USB UDID.
 macOS 27 publishes iOS screen-capture devices with an opaque CoreMediaIO UUID as
 `AVCaptureDevice.uniqueID` instead of the UDID older releases used. Native DDI and
 CoreDevice calls still require the exact UDID, so the app resolves the opaque
-capture UUID first: a lone attached USB device binds it once, and that binding is
-persisted in `~/Library/Application Support/iPhoneUse/usb-physical-identities.json`
-(0600, bounded, no symlinks) for later multi-device sessions. With several attached
-phones and no learned binding, the identity stays unconfirmed and native USB input
-is gated; the app never guesses by name, list order or prefix.
+capture UUID using a frame comparison against an independent screenshot of the
+pinned USB phone. Verified bindings are persisted in
+`~/Library/Application Support/iPhoneUse/usb-physical-identities.json` (0600,
+bounded) for later multi-device sessions. A detached UUID keeps its binding and
+cannot switch to the remaining phone.
+
+`ddi product-version FULL_USB_UDID` reads `ProductVersion` from an already trusted
+USB phone in a bounded child. USB admission uses that query. The mounted-image
+inspection and mutation commands retain separate ABI validation.
 
 `preflight` is offline and has a 120-second process deadline. It requires a local
 source receipt pinned independently of the bundle. All SHA256 values are lowercase

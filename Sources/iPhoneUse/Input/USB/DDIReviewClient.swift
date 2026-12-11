@@ -5,6 +5,7 @@ import Foundation
 /// isolated child is this app's native CLI, never a shell or external mounter.
 enum DDIReviewRequest {
     case inspect(String)
+    case productVersion(String)
     case plan(device: String, candidate: String, candidateReceipt: String,
               baseline: String, baselineReceipt: String, directory: String)
     case status(String)
@@ -14,6 +15,7 @@ enum DDIReviewRequest {
         let arguments: [String]
         switch self {
         case .inspect(let id): arguments = ["inspect", id]
+        case .productVersion(let id): arguments = ["product-version", id]
         case let .plan(id, candidate, receipt, baseline, baselineReceipt, directory):
             arguments = ["plan", id, candidate, receipt, baseline, baselineReceipt, directory]
         case .status(let directory): arguments = ["status", directory]
@@ -24,7 +26,7 @@ enum DDIReviewRequest {
     }
     var timeout: TimeInterval { if case .plan = self { return 245 }; return 35 }
     var transactionPath: String? {
-        switch self { case .inspect, .recovery: return nil; case .plan(_, _, _, _, _, let path), .status(let path): return path }
+        switch self { case .inspect, .productVersion, .recovery: return nil; case .plan(_, _, _, _, _, let path), .status(let path): return path }
     }
 }
 
@@ -39,14 +41,16 @@ struct DDIReviewResult {
         var transactionPath = request.transactionPath
         var planHash = object["planSHA256"] as? String
         switch request {
-        case .inspect(let id):
+        case .inspect(let id), .productVersion(let id):
             let canonical = NativeDDIInspection.canonicalUDID(id) ?? id
             guard object["physicalID"] as? String == canonical, object["deviceMutation"] as? Bool == false else {
                 throw DDIManagementError("DDI review device identity or mutation mismatch")
             }
         case .plan(let id, _, _, _, _, _):
             guard object["deviceMutation"] as? Bool == false,
-                  let plan = object["plan"] as? [String: Any], plan["physicalID"] as? String == id else {
+                  let expectedUDID = NativeDDIInspection.canonicalUDID(id),
+                  let plan = object["plan"] as? [String: Any], let reportedID = plan["physicalID"] as? String,
+                  NativeDDIInspection.canonicalUDID(reportedID) == expectedUDID else {
                 throw DDIManagementError("DDI planning identity or mutation mismatch")
             }
         case .status: break // A journal can describe earlier device mutations.

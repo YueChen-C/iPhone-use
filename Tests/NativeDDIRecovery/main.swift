@@ -88,7 +88,7 @@ final class Matrix {
         defer { try? encoded(ledger, to: root.appendingPathComponent("process-ledger.json")) }
         for (name, mode, boundary, phase, build) in cases {
             let directory = root.appendingPathComponent(name)
-            _ = try run("setup", directory)
+            _ = try run(name == "apply-mount-after" ? "setup-legacy-udid" : "setup", directory)
             if mode == "restore" { _ = try run("apply", directory) }
             try interrupt(mode, directory, at: boundary)
             let status = try run("status", directory)
@@ -103,7 +103,10 @@ final class Matrix {
             if name == "apply-mount-after" {
                 try manager.removeItem(at: directory.appendingPathComponent("transaction/candidate"))
             }
+            let plan = directory.appendingPathComponent("transaction/plan.json")
+            let originalPlan = try Data(contentsOf: plan)
             let restored = try run("restore", directory)
+            try require(try Data(contentsOf: plan) == originalPlan, "Recovery changed the confirmed plan")
             let final = try run("status", directory)
             try require(restored["phase"] as? String == "restored" && final["build"] as? String == "OLD"
                 && final["recoveryPending"] as? Bool == false, "Explicit restore did not recover baseline")
@@ -199,7 +202,7 @@ func fixture(_ build: String, core: String) throws -> DDIBundlePreflight {
 
 do {
     switch mode {
-    case "setup":
+    case "setup", "setup-legacy-udid":
         try manager.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let baseline = try fixture("OLD", core: "397.24"), candidate = try fixture("NEW", core: "651.32")
         let image = try Data(contentsOf: URL(fileURLWithPath: baseline.bundlePath).appendingPathComponent("Restore/Image.dmg"))
@@ -209,6 +212,17 @@ do {
         try Data().write(to: calls)
         let result = try DDITransaction.plan(physicalID: id, candidate: candidate, baseline: baseline,
             directory: transaction, device: FileDevice())
+        if mode == "setup-legacy-udid" {
+            let planURL = transaction.appendingPathComponent("plan.json")
+            let journalURL = transaction.appendingPathComponent("journal.json")
+            var plan = try JSONSerialization.jsonObject(with: Data(contentsOf: planURL)) as! [String: Any]
+            plan["physicalID"] = id.lowercased()
+            let bytes = try JSONSerialization.data(withJSONObject: plan, options: [.sortedKeys])
+            try bytes.write(to: planURL)
+            var journal = try JSONSerialization.jsonObject(with: Data(contentsOf: journalURL)) as! [String: Any]
+            journal["planSHA256"] = DDITransactionStore.digest(bytes)
+            try JSONSerialization.data(withJSONObject: journal, options: [.sortedKeys]).write(to: journalURL)
+        }
         try emit(["phase": result.journal.phase.rawValue, "inputSent": false, "deviceMutation": false])
     case "input":
         let lease = try DDIProcessLease.testLease(exclusive: false, directory: control)

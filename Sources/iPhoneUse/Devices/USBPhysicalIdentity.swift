@@ -10,10 +10,8 @@ import Foundation
 /// bind to an exact USB UDID. Native call sites therefore resolve first and
 /// never pass an opaque capture UUID to a native service.
 ///
-/// Resolution never guesses between phones. A direct UDID-shaped identity is
-/// accepted as-is; an opaque identity is bound only when exactly one USB iOS
-/// device is attached (the same single-device evidence the capture pipeline
-/// already uses) or when a previously learned binding is still attached.
+/// A direct UDID-shaped identity is accepted as-is. An opaque identity needs
+/// an independently verified capture binding and the same attached USB device.
 final class USBPhysicalIdentity {
     enum Failure: Error, CustomStringConvertible, Equatable {
         case malformedIdentity
@@ -66,26 +64,18 @@ final class USBPhysicalIdentity {
         guard !trimmed.isEmpty, trimmed.utf8.count <= 256,
               !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else { throw Failure.malformedIdentity }
-        // macOS 26 and earlier used the USB UDID as the capture UID. Keep that
-        // path unchanged and free of extra device work.
         if let canonical = NativeDDIInspection.canonicalUDID(trimmed) { return canonical }
         let attached = try attachedUDIDs()
-        let bound = lock.withLock { bindings[trimmed] }
-        if let bound, attached.contains(where: { NativeDDIInspection.sameIdentity($0, bound) }) {
-            return bound
-        }
-        // A binding whose phone is no longer attached is stale. Drop it before
-        // any single-device binding so a detached phone's UDID can never be
-        // reused for another capture identity.
-        if bound != nil { removeBinding(identity: trimmed) }
-        // A lone attached USB device is the same single-device evidence that
-        // already admits a lone capture source. Bind it once; later multi-device
-        // sessions reuse the persisted binding instead of guessing by name.
-        if attached.count == 1 {
-            learn(identity: trimmed, udid: attached[0])
-            return attached[0]
-        }
+        if let bound = knownUDID(for: trimmed), attached.contains(bound) { return bound }
+        // Retain a detached binding. Remaining phones cannot inherit its UUID.
         throw Failure.unresolved(attachedDeviceCount: attached.count)
+    }
+
+    /// A known binding is useful for admission checks, but does not prove attachment.
+    func knownUDID(for identity: String) -> String? {
+        let trimmed = identity.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let canonical = NativeDDIInspection.canonicalUDID(trimmed) { return canonical }
+        return lock.withLock { bindings[trimmed] }
     }
 
     /// Optional variant for non-throwing reporting paths.
@@ -98,7 +88,7 @@ final class USBPhysicalIdentity {
     func attachedUDIDs(forceRefresh: Bool = false) throws -> [String] {
         try queue.sync {
             let now = self.now()
-            if !forceRefresh, let cached, now.timeIntervalSince(cached.at) < cacheLifetime {
+            if !forceRefresh, let cached = lock.withLock({ cached }), now.timeIntervalSince(cached.at) < cacheLifetime {
                 return cached.devices
             }
             let devices: [String]
@@ -115,8 +105,8 @@ final class USBPhysicalIdentity {
         lock.withLock { cached = nil }
     }
 
-    /// Persist one learned capture identity -> USB UDID binding. Only canonical
-    /// UDIDs and bounded printable identities are stored.
+    /// Called only after comparing an exact-device screenshot with the current
+    /// capture source. A conflicting binding must never be overwritten.
     @discardableResult
     func learn(identity: String, udid: String) -> Bool {
         let trimmed = identity.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,29 +114,13 @@ final class USBPhysicalIdentity {
               !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               let canonical = NativeDDIInspection.canonicalUDID(udid)
         else { return false }
-        let updated: [String: String]? = lock.withLock {
-            guard bindings[trimmed] != canonical else { return nil }
-            var next = bindings
-            next[trimmed] = canonical
-            if next.count > USBPhysicalIdentityFileStore.maximumBindings {
-                // Cheap bound: drop an unrelated entry, never the one just
-                // learned. Bindings are only an optimization; losing one
-                // requires re-learning through single-device attachment.
-                if let stale = next.keys.first(where: { $0 != trimmed }) { next.removeValue(forKey: stale) }
-            }
-            bindings = next
-            return next
+        return lock.withLock {
+            if let bound = bindings[trimmed] { return bound == canonical }
+            guard bindings.count < USBPhysicalIdentityFileStore.maximumBindings else { return false }
+            bindings[trimmed] = canonical
+            store.save(bindings)
+            return true
         }
-        if let updated { store.save(updated) }
-        return true
-    }
-
-    private func removeBinding(identity: String) {
-        let updated: [String: String]? = lock.withLock {
-            guard bindings.removeValue(forKey: identity) != nil else { return nil }
-            return bindings
-        }
-        if let updated { store.save(updated) }
     }
 
     /// Child process is the same executable so the read-only MobileDevice
@@ -170,8 +144,8 @@ protocol USBPhysicalIdentityStore: AnyObject {
 }
 
 /// Per-user bindings are an optimization only: losing or corrupting this file
-/// never authorizes another phone. A lone attached device re-learns its exact
-/// binding; multiple attached devices stay unresolved until learned singly.
+/// never authorizes another phone. Opaque identities with missing bindings
+/// need independent capture verification again.
 final class USBPhysicalIdentityFileStore: USBPhysicalIdentityStore {
     static let maximumBindings = 64
     private static let maximumBytes = 256 * 1024
@@ -200,8 +174,9 @@ final class USBPhysicalIdentityFileStore: USBPhysicalIdentityStore {
               values.isRegularFile == true, let size = values.fileSize, size > 0, size <= Self.maximumBytes,
               let data = try? Data(contentsOf: file),
               let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              payload.schemaVersion == 1, payload.bindings.count <= Self.maximumBindings
+              payload.schemaVersion == 2, payload.bindings.count <= Self.maximumBindings
         else { return [:] }
+        // Schema 1 allowed binding by USB count alone and is not trusted.
         var result: [String: String] = [:]
         for (identity, udid) in payload.bindings {
             let bounded = !identity.isEmpty && identity.utf8.count <= 256
@@ -215,7 +190,7 @@ final class USBPhysicalIdentityFileStore: USBPhysicalIdentityStore {
 
     func save(_ bindings: [String: String]) {
         guard bindings.count <= Self.maximumBindings else { return }
-        let payload = Payload(schemaVersion: 1, bindings: bindings)
+        let payload = Payload(schemaVersion: 2, bindings: bindings)
         guard let data = try? JSONEncoder().encode(payload), data.count <= Self.maximumBytes else { return }
         do {
             try data.write(to: file, options: .atomic)

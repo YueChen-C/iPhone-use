@@ -38,23 +38,6 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
         }
     }
 
-    func testVerifiedHostVersionsSelectTheMatchingDialect() throws {
-        XCTAssertEqual(try CoreDeviceTouchBroker.dialect(forInstalledVersion: "397.24"), .legacy)
-        XCTAssertEqual(try CoreDeviceTouchBroker.dialect(forInstalledVersion: "651.13.5"), .actionIdentifier)
-        XCTAssertEqual(try CoreDeviceTouchBroker.dialect(forInstalledVersion: "651.2"), .actionIdentifier)
-    }
-
-    func testUnverifiedHostVersionsStillFailClosed() {
-        for version in ["", "1860.2.5.100.2", "397.25", "651", "650.1", "unknown"] {
-            XCTAssertThrowsError(try CoreDeviceTouchBroker.dialect(forInstalledVersion: version)) { error in
-                guard let failure = error as? USBPreparationFailure,
-                      failure.reason == .hostUnsupported else {
-                    return XCTFail("Expected hostUnsupported for \(version), got \(error)")
-                }
-            }
-        }
-    }
-
     func testLegacyRequestUsesFeatureOnlyAndKeepsTheVersionClaim() {
         let input = xpc_dictionary_create(nil, nil, 0)
         let request = CoreDeviceTouchBroker.featureRequest(
@@ -151,12 +134,12 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
         }
     }
 
-    func testDeviceUDIDReadsTheDescriptorValuesUsedByCoreDevice651() {
+    func testDeviceIdentitySelectsRequestDialectFromTheSnapshot() {
         let udid = "00008101-0018242C3400001E"
         // Top-level form (CoreDevice 397.24).
         let legacy = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(legacy, "udid", udid)
-        XCTAssertEqual(CoreDeviceTouchBroker.deviceUDID(legacy), udid)
+        XCTAssertEqual(CoreDeviceTouchBroker.deviceIdentity(legacy), .init(udid: udid, dialect: .legacy))
         // Descriptor values form (CoreDevice 651.x).
         let descriptor = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(descriptor, "key", "udid")
@@ -167,10 +150,18 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
         xpc_array_append_value(values, entry)
         let modern = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_value(modern, "values", values)
-        XCTAssertEqual(CoreDeviceTouchBroker.deviceUDID(modern), udid)
+        XCTAssertEqual(CoreDeviceTouchBroker.deviceIdentity(modern), .init(udid: udid, dialect: .actionIdentifier))
+        xpc_dictionary_set_string(modern, "udid", "00008101-0018242C34000000")
+        XCTAssertNil(CoreDeviceTouchBroker.deviceIdentity(modern), "Conflicting identity fields must fail closed")
+        xpc_dictionary_set_string(modern, "udid", udid.lowercased())
+        XCTAssertEqual(CoreDeviceTouchBroker.deviceIdentity(modern), .init(udid: udid, dialect: .actionIdentifier))
+        xpc_array_append_value(values, entry)
+        XCTAssertNil(CoreDeviceTouchBroker.deviceIdentity(modern), "Duplicate descriptors are ambiguous")
         // Names and CoreDevice identifiers are never accepted as a UDID.
         let nameOnly = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(nameOnly, "name", "chenpeijie yue")
-        XCTAssertNil(CoreDeviceTouchBroker.deviceUDID(nameOnly))
+        XCTAssertNil(CoreDeviceTouchBroker.deviceIdentity(nameOnly))
+        xpc_dictionary_set_string(nameOnly, "udid", UUID().uuidString)
+        XCTAssertNil(CoreDeviceTouchBroker.deviceIdentity(nameOnly))
     }
 }
