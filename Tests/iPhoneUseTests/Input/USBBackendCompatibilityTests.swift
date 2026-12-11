@@ -85,7 +85,7 @@ final class USBBackendCompatibilityTests: XCTestCase {
         let controller = USBInputController(requireUSB: { _ in
             throw USBBackendCompatibility.Failure.identity("two devices attached")
         })
-        XCTAssertThrowsError(try controller.selectAtLaunch(physicalID: "55CF8322-ED1A-4F7F-994E-BFB58571C45E")) {
+        XCTAssertThrowsError(try controller.checkSelection(.usb, id: "55CF8322-ED1A-4F7F-994E-BFB58571C45E")) {
             guard let failure = $0 as? USBInputFailure else { return XCTFail("Expected typed API failure") }
             XCTAssertEqual(failure.code, .notReady)
             XCTAssertTrue(failure.description.contains("two devices attached"))
@@ -119,7 +119,7 @@ final class USBBackendCompatibilityTests: XCTestCase {
                 try USBBackendCompatibility.validate(version: version)
             })
             let generation = controller.generation("exact-device")
-            XCTAssertThrowsError(try controller.selectAtLaunch(physicalID: "exact-device")) {
+            XCTAssertThrowsError(try controller.checkSelection(.usb, id: "exact-device")) {
                 guard let failure = $0 as? USBInputFailure else { return XCTFail("Expected typed API failure") }
                 XCTAssertEqual(failure.httpStatus, version == "unknown" ? 503 : 400)
             }
@@ -131,10 +131,10 @@ final class USBBackendCompatibilityTests: XCTestCase {
             XCTAssertTrue(controller.stop(waitTimeout: 1))
         }
     }
-    func test17PassesSelectionGateButDoesNotPrepareWithoutCapture() throws {
+    func test17PassesPreflightWithoutActivatingTheRoute() throws {
         let controller = USBInputController(requireUSB: { _ in try USBBackendCompatibility.validate(version: "17.0") })
-        try controller.selectAtLaunch(physicalID: "exact-device")
-        XCTAssertEqual(controller.selected("exact-device"), .usb)
+        _ = try controller.checkSelection(.usb, id: "exact-device")
+        XCTAssertEqual(controller.selected("exact-device"), .ble)
         XCTAssertTrue(controller.stop(waitTimeout: 1))
     }
 }

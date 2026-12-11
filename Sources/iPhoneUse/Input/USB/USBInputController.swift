@@ -1,6 +1,6 @@
 import Foundation
 
-/// Full physical identity owns selection and retirement. Switching is off the
+/// The capture identity owns selection and retirement. Switching is off the
 /// AppKit thread; neither backend may send while the previous one is retiring.
 final class USBInputController {
     static let shared = USBInputController(preferences: .shared) { id, retry in
@@ -44,7 +44,10 @@ final class USBInputController {
         guard let udid = NativeDDIInspection.canonicalUDID(physicalID) else {
             throw USBInputFailure(.notReady, "IPHONE_USE_USB_DEVICE requires a full USB UDID")
         }
-        lock.withLock { launchUSBUDID = udid }
+        try lock.withLock {
+            guard !stopped else { throw USBInputFailure(.staleSession, "USB input is stopping") }
+            launchUSBUDID = udid
+        }
     }
 
     /// Resolve the launch request to a verified capture key before overriding
@@ -112,7 +115,9 @@ final class USBInputController {
             return input
         }
     }
-    private func checkSelection(_ backend: InputBackendKind, id: String,
+    /// Reserves the request before the potentially slow eligibility read so a
+    /// concurrent default inspection cannot override it.
+    func checkSelection(_ backend: InputBackendKind, id: String,
                                 request: USBBackendSelectionRequest? = nil, expectedGeneration: UUID? = nil) throws -> UUID {
         let ticket = UUID()
         let checking = lock.withLock { () -> Bool in
@@ -302,6 +307,7 @@ final class USBInputController {
         let (work, old, initiate) = lock.withLock { () -> (DispatchGroup, [USBDeviceInput], Bool) in
             if let shutdownWork { return (shutdownWork, [], false) }
             stopped = true
+            launchUSBUDID = nil
             for id in Array(selections.keys) {
                 var state = selections[id]!; _ = state.begin(state.backend); selections[id] = state
             }

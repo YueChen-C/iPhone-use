@@ -2,12 +2,14 @@ import XCTest
 @testable import iPhoneUse
 
 final class USBInputShutdownTests: XCTestCase {
-    func testDefaultBLESelectionAndExplicitUSBRemainIsolatedPerDevice() throws {
+    private let udid = "00008101-0018242C3400001E"
+
+    func testDefaultBLESelectionAndUSBRouteRemainIsolatedPerDevice() {
         let controller = USBInputController(requireUSB: { _ in })
         XCTAssertEqual(controller.selected("target"), .ble)
         let oldGeneration = controller.generation("target")
         XCTAssertTrue(controller.permitsBLE("target", generation: oldGeneration))
-        try controller.selectAtLaunch(physicalID: "target")
+        XCTAssertTrue(controller.applyDefault(physicalID: "target", version: "17.3"))
         XCTAssertEqual(controller.selected("target"), .usb)
         XCTAssertFalse(controller.permitsBLE("target", generation: nil))
         XCTAssertFalse(controller.permitsBLE("target", generation: oldGeneration))
@@ -17,24 +19,24 @@ final class USBInputShutdownTests: XCTestCase {
     }
 
     func testCaptureChangeDoesNotPrepareAnUnboundLaunchSelectionOrSwitchBackend() throws {
-        let controller = USBInputController(requireUSB: { _ in })
-        try controller.selectAtLaunch(physicalID: "fixture")
-        let generation = controller.generation("fixture")
+        let controller = USBInputController(requireUSB: { _ in XCTFail("The launch override has no verified capture") })
+        try controller.selectAtLaunch(physicalID: udid)
+        let generation = controller.generation(udid)
         controller.captureDidChange()
-        XCTAssertEqual(controller.selected("fixture"), .usb)
-        XCTAssertEqual(controller.generation("fixture"), generation)
-        XCTAssertFalse(controller.permitsBLE("fixture", generation: nil))
+        XCTAssertEqual(controller.selected(udid), .ble)
+        XCTAssertEqual(controller.generation(udid), generation)
+        XCTAssertTrue(controller.permitsBLE(udid, generation: generation))
         XCTAssertTrue(controller.stop(waitTimeout: 1))
     }
 
     func testCaptureChangeCannotReopenStoppedAdmission() throws {
         let controller = USBInputController(requireUSB: { _ in })
-        try controller.selectAtLaunch(physicalID: "fixture")
+        try controller.selectAtLaunch(physicalID: udid)
         XCTAssertTrue(controller.stop(waitTimeout: 1))
-        let generation = controller.generation("fixture")
+        let generation = controller.generation(udid)
         controller.captureDidChange()
-        XCTAssertEqual(controller.generation("fixture"), generation)
-        XCTAssertFalse(controller.permitsBLE("fixture", generation: nil))
+        XCTAssertEqual(controller.generation(udid), generation)
+        XCTAssertFalse(controller.permitsBLE(udid, generation: nil))
         XCTAssertFalse(controller.permitsBLE("other", generation: nil))
         XCTAssertTrue(controller.stop(waitTimeout: 0))
     }
@@ -44,14 +46,16 @@ final class USBInputShutdownTests: XCTestCase {
         XCTAssertTrue(controller.permitsBLE("fixture", generation: nil))
         XCTAssertTrue(controller.stop(waitTimeout: 1))
         XCTAssertFalse(controller.permitsBLE("fixture", generation: nil))
-        XCTAssertThrowsError(try controller.selectAtLaunch(physicalID: "fixture"))
+        XCTAssertThrowsError(try controller.selectAtLaunch(physicalID: udid)) { error in
+            XCTAssertEqual((error as? USBInputFailure)?.code, .staleSession)
+        }
         XCTAssertEqual(controller.selected("fixture"), .ble)
         XCTAssertTrue(controller.stop(waitTimeout: 0))
     }
 
-    func testStopInvalidatesPreviouslySelectedRouteAndUnknownBLEInputs() throws {
+    func testStopInvalidatesPreviouslySelectedRouteAndUnknownBLEInputs() {
         let controller = USBInputController(requireUSB: { _ in })
-        try controller.selectAtLaunch(physicalID: "fixture")
+        XCTAssertTrue(controller.applyDefault(physicalID: "fixture", version: "17.3"))
         let generation = controller.generation("fixture")
         XCTAssertTrue(controller.stop(waitTimeout: 1))
         XCTAssertNotEqual(controller.generation("fixture"), generation)
