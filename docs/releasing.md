@@ -25,7 +25,19 @@
 | `iPhoneUse-v0.2.0-macOS-universal.zip` | 同时包含 arm64 与 x86_64 的 `iPhoneUse.app`，支持 Apple Silicon 和 Intel Mac |
 | `SHA256SUMS.txt` | ZIP 文件的 SHA-256 校验值 |
 
-应用要求 macOS 14 或更高版本。版本号写入生成的应用包，不修改仓库中的 `Resources/Info.plist`；预发布标签的应用版本只取数字部分，例如 `v0.2.0-beta.1` 对应 `0.2.0`。构建号默认取 GitHub Actions 的运行编号，本地默认取 `1`。
+应用要求 macOS 14 或更高版本。版本号写入生成的应用包，不修改仓库中的 `Resources/Info.plist`；预发布标签的应用版本只取数字部分，例如 `v0.2.0-beta.1` 对应 `0.2.0`。构建号默认取 GitHub Actions 的运行编号。
+
+本地直接执行 `./scripts/build-app.sh` 且未设置 `APP_VERSION` 时，脚本取最近的 Git 标签作为版本，构建号取当前提交数，因此工作台左上角的版本号始终跟发布的标签一致，不需要手工修改源码。需要预览尚未打标签的版本时显式传入：
+
+```sh
+APP_VERSION=2.0.2 ./scripts/build-app.sh
+```
+
+应用窗口左上角的版本来自运行中应用包的 `CFBundleShortVersionString`，不是代码里的常量。`swift run`（如 `./scripts/run.sh`）没有应用包，可用环境变量指定，否则显示 `dev`：
+
+```sh
+IPHONE_USE_VERSION=2.0.2 ./scripts/run.sh
+```
 
 解压后将 `iPhoneUse.app` 移到“应用程序”并打开，再完成相机/蓝牙授权、USB 信任和辅助触控配对。使用者无需安装编译工具。
 

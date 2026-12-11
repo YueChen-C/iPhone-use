@@ -6,7 +6,7 @@
 
 | 目录 | 主要文件与职责 |
 | --- | --- |
-| 根目录、`App/` | `main.swift` 选择启动模式；`Application.swift` 持有应用级对象，协调启动顺序、设备窗口与应用菜单 |
+| 根目录、`App/` | `main.swift` 选择启动模式；`Application.swift` 持有应用级对象，协调启动顺序、设备窗口与应用菜单；`AppVersion.swift` 从应用包读取版本号（`swift run` 时读 `IPHONE_USE_VERSION`），工作台标题旁的版本不写死 |
 | `UI/` | `WorkbenchWindow.swift` / `WorkbenchState.swift` 管理 2.0 三栏工作台与纯展示状态；`ControlWindow.swift` 保留独立设备窗口及共享内容；`PhoneControlView.swift` 按固定设备 ID 协调画面、设备与交互；`ControlInput.swift` 集中坐标/鼠标/键盘转换；侧栏和连接蒙层分别维护 |
 | `Devices/` | `DeviceRegistry.swift` 管理设备模型、配对与会话输入缓存；`DevicePairing.swift` 集中配对文件和探测评分 |
 | `Capture/` | `ScreenCapture.swift` 管理设备发现和帧采集；`CaptureIdentityVerifier.swift` 比较物理 USB 身份与视频源；`USBIdentityScreenshot.swift` 在隔离工作进程中调用系统 MobileDevice 服务，无外部截图命令依赖 |
@@ -24,7 +24,7 @@
 
 ## 原生 2.0 工作台
 
-默认桌面入口为 AppKit 三栏设备工作台：左侧设备列表/搜索，中间 USB 画面平铺或聚焦，右侧当前设备输入后端、快捷键和文本输入。完整设备 ID 是唯一身份；断开后保留原 tile，不能按名称、顺序或前缀重新绑定。USB 画面与 Bluetooth/实验性 USB Touch 输入就绪状态独立显示；控制可用性来自已有 PhoneControlView 的实际能力回调。
+默认桌面入口为 AppKit 三栏设备工作台：左侧设备列表/搜索，中间 USB 画面平铺或聚焦，右侧当前设备输入后端、快捷键和文本输入。完整设备 ID 是唯一身份；断开后保留原 tile，不能按名称、顺序或前缀重新绑定。USB 画面与 Bluetooth/实验性 USB Touch 输入就绪状态独立显示；控制可用性来自已有 PhoneControlView 的实际能力回调。标题行的版本号来自运行中应用包的 `CFBundleShortVersionString`（发布脚本按 Git 标签写入），标签宽度按文字计算并限制在面包屑之前，发版不需要改源码。
 
 系统原生服务只接受完整 USB UDID，而 macOS 27 起 iOS 投屏设备的 `AVCaptureDevice.uniqueID` 是不透明的画面 UUID。`Devices/USBPhysicalIdentity.swift` 负责两层身份之间的解析：UDID 形状的标识直接规范化使用；不透明标识仅在恰好连接一台 USB 设备时绑定一次并持久化，多设备且无既有绑定时保持未确认并拒绝原生 USB 操作，从不按名称、顺序或前缀猜测。DDI 检查、身份截图、USB 触控 worker、App 管理、AX 与 DDI 安装都在进入系统服务前完成该解析，只有解析后的 UDID 会被传给 MobileDevice/CoreDevice；应用级设备 ID、窗口与 HTTP/MCP 选择仍使用画面身份。
 

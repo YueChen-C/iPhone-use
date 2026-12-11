@@ -907,7 +907,12 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     func refreshLocalization() {
         let t = StringsWorkbench.current
         brand.stringValue = "iPhone Use"
-        version.stringValue = "2.0"
+        // The bundle version is stamped from the release tag, so this label needs no
+        // per-release edit; `IPHONE_USE_VERSION` covers bundle-less `swift run` runs.
+        let appVersion = AppVersion.display
+        version.stringValue = appVersion
+        version.toolTip = appVersion
+        needsLayout = true
         breadcrumb.stringValue =
             AppLanguageStore.shared.language == .zh ? "工作空间    ›    设备工作台" : "Workspace    ›    Device Workbench"
         navigationHeading.stringValue = AppLanguageStore.shared.language == .zh ? "工 作 空 间" : "WORKSPACE"
@@ -992,6 +997,23 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         render()
     }
 
+    /// Widest the header version label may grow before it truncates. The label
+    /// starts at x 247 and the breadcrumb at x 319, so the cap never overlaps it.
+    static let versionMaximumWidth: CGFloat = 66
+
+    /// A label cell reserves horizontal padding; measuring the bare string alone
+    /// truncates `2.0.2` into `2....`, so the inset is added back.
+    static let versionCellPadding: CGFloat = 4
+
+    /// Width reserved for the header version so 2.0.2 or a prerelease suffix is
+    /// never clipped by the frame that used to fit only `2.0`.
+    static func versionWidth(for text: String, font: NSFont) -> CGFloat {
+        min(ceil(text.size(withAttributes: [.font: font]).width + versionCellPadding), versionMaximumWidth)
+    }
+
+    /// The header version text, exposed so tests see the same value the label shows.
+    var displayVersion: String { version.stringValue }
+
     override func layout() {
         super.layout()
         let capacity = max(1, Int((bounds.width - 576) / 356))
@@ -1000,7 +1022,12 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         let h = bounds.height
         brandIcon.frame = NSRect(x: 100, y: 17, width: 34, height: 30)
         brand.frame = NSRect(x: 143, y: 22, width: 98, height: 23)
-        version.frame = NSRect(x: 247, y: 24, width: 29, height: 20)
+        // Version width follows the text so 2.0.2 or a prerelease suffix is never
+        // clipped; the cap keeps it clear of the breadcrumb that starts at x 319.
+        version.frame = NSRect(
+            x: 247, y: 24,
+            width: Self.versionWidth(for: version.stringValue, font: version.font ?? .systemFont(ofSize: 10)),
+            height: 20)
         breadcrumb.isHidden = w < 1220
         breadcrumb.frame = NSRect(x: 319, y: 25, width: 300, height: 20)
         search.frame = NSRect(x: w - 417, y: 22, width: 218, height: 23)

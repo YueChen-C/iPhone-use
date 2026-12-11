@@ -23,6 +23,22 @@ if [[ -n "${APP_BUILD:-}" && ! "$APP_BUILD" =~ '^[1-9][0-9]*$' ]]; then
   print -u2 -- "APP_BUILD must be a positive integer."
   exit 1
 fi
+# The Git tag is the single source of truth for the version the window header shows.
+# Without an explicit APP_VERSION, a local build takes the nearest release tag, so the
+# header never falls back to a hand-maintained number that drifts from the release.
+if [[ -z "${APP_VERSION:-}" ]]; then
+  nearest_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+  if [[ "$nearest_tag" =~ '^v[0-9]+\.[0-9]+\.[0-9]+' ]]; then
+    # Prerelease tags contribute their numeric part, matching scripts/release.sh.
+    APP_VERSION="${${nearest_tag#v}%%-*}"
+  fi
+fi
+if [[ -z "${APP_BUILD:-}" ]]; then
+  commit_count="$(git rev-list --count HEAD 2>/dev/null || true)"
+  if [[ "$commit_count" =~ '^[1-9][0-9]*$' ]]; then
+    APP_BUILD="$commit_count"
+  fi
+fi
 
 binary_paths=()
 for architecture in "${architectures[@]}"; do
