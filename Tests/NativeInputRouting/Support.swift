@@ -34,6 +34,18 @@ enum AXDTX {
         init(_ value: String) { description = value }
     }
 }
+// The physical-USB-identity resolver is stubbed here: this routing matrix uses
+// synthetic device ids and must never spawn the real `ddi devices` child. The
+// real resolver (single-device binding, persistence, fail-closed ambiguity) is
+// covered by USBPhysicalIdentityTests.
+final class USBPhysicalIdentity {
+    static let shared = USBPhysicalIdentity()
+    func udid(for identity: String) throws -> String { identity }
+    func resolvedUDID(for identity: String) -> String? { identity }
+    func invalidate() {}
+    @discardableResult func learn(identity: String, udid: String) -> Bool { false }
+}
+
 // Only the native metadata-read boundary is simulated. The real compatibility
 // policy, localized errors and controller admission remain under test.
 enum DDIReviewRequest { case inspect(String) }

@@ -276,6 +276,22 @@ final class DDIManagementTests: XCTestCase {
         XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
         XCTAssertThrowsError(try DDILocalFile.metadata(root: root, path: "pipe"))
     }
+    func testVerifiedMobileDeviceVersionsIncludeTheMacOS27Framework() throws {
+        // Verified on macOS 26 (1827.100.17.100.1) and macOS 27
+        // (1860.2.5.100.2); the compact and 40-hex identities above never
+        // bypass this host gate.
+        XCTAssertTrue(NativeDDIInspection.supportedFrameworkVersions.contains("1827.100.17.100.1"))
+        XCTAssertTrue(NativeDDIInspection.supportedFrameworkVersions.contains("1860.2.5.100.2"))
+        XCTAssertEqual(NativeDDIInspection.supportedFrameworkVersions.count, 2)
+        // Both read-only inspection and mount/unmount are hardware-verified on
+        // macOS 27 (2026-12-11 personalized-image replace + readback + HID).
+        XCTAssertEqual(NativeDDIInspection.supportedMutationFrameworkVersions,
+                       ["1827.100.17.100.1", "1860.2.5.100.2"])
+        if let installed = NativeDDIInspection.installedFrameworkVersion() {
+            XCTAssertTrue(NativeDDIInspection.supportedFrameworkVersions.contains(installed),
+                          "This host's MobileDevice \(installed) must be explicitly verified")
+        }
+    }
     func testMirrorSourceNeedsPinnedRevisionAndCannotClaimAppleProvenance() throws {
         XCTAssertThrowsError(try receipt(revision: "main").validate())
         XCTAssertThrowsError(try receipt(location: "http://example.invalid", revision: String(repeating: "a", count: 40)).validate())
@@ -285,6 +301,14 @@ final class DDIManagementTests: XCTestCase {
     func testFullPhysicalIdentityOnlyAndMutationCommandsAbsent() throws {
         let udid = "12345678-1234567890ABCDEF"
         XCTAssertNoThrow(try NativeDDIInspection.validateIdentity(udid))
+        // The compact 24-hex USB serial canonicalizes to the same 8-16 UDID.
+        XCTAssertEqual(NativeDDIInspection.canonicalUDID("123456781234567890ABCDEF"), udid)
+        XCTAssertEqual(NativeDDIInspection.canonicalUDID("12345678-1234567890abcdef"), udid)
+        XCTAssertEqual(NativeDDIInspection.canonicalUDID(String(repeating: "a", count: 40)),
+                       String(repeating: "A", count: 40))
+        XCTAssertNil(NativeDDIInspection.canonicalUDID("chenpeijie yue"))
+        XCTAssertNil(NativeDDIInspection.canonicalUDID("00008101-0018242C3400001E-extra"))
+        XCTAssertTrue(NativeDDIInspection.sameIdentity(udid.lowercased(), udid))
         XCTAssertNoThrow(try NativeDDIInspection.validateIdentity(String(repeating: "a", count: 40)))
         for value in ["phone", "12345678", "12345678-1234-1234-1234-123456789012", "12345678-1234567890ABCDEG"] {
             XCTAssertThrowsError(try NativeDDIInspection.validateIdentity(value))

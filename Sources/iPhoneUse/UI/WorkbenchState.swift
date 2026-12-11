@@ -210,6 +210,9 @@ struct WorkbenchHardwareIdentity: Decodable, Equatable {
         return known[productType] ?? productType
     }
     static func read(physicalID: String, executable: URL) -> Self? {
+        // The capture identity may be an opaque screen-capture UUID on newer
+        // macOS releases; only the resolved full USB UDID can be inspected.
+        guard let usbUDID = try? USBPhysicalIdentity.shared.udid(for: physicalID) else { return nil }
         // Reuse the established exact-USB identity inspector; no input, pairing or DDI mutation.
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("iphone-use-model-\(UUID()).json")
         guard FileManager.default.createFile(atPath: output.path, contents: nil),
@@ -221,7 +224,7 @@ struct WorkbenchHardwareIdentity: Decodable, Equatable {
         }
         let process = Process()
         process.executableURL = executable
-        process.arguments = ["ddi", "inspect", physicalID]
+        process.arguments = ["ddi", "inspect", usbUDID]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = file
         process.standardError = FileHandle.nullDevice
@@ -237,7 +240,7 @@ struct WorkbenchHardwareIdentity: Decodable, Equatable {
             let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 65536,
             let data = try? Data(contentsOf: output),
             let identity = try? JSONDecoder().decode(Self.self, from: data),
-            identity.physicalID == physicalID, !identity.productType.isEmpty
+            NativeDDIInspection.sameIdentity(identity.physicalID, usbUDID), !identity.productType.isEmpty
         else { return nil }
         return identity
     }

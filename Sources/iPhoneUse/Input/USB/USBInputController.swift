@@ -221,6 +221,7 @@ final class USBInputController {
     /// choose a default and prepare its route, but never replay any user input.
     /// Do not hold our lock across capture reads.
     func captureDidChange() {
+        USBPhysicalIdentity.shared.invalidate()
         let current = lock.withLock { stopped ? [] : Array(entries.values) }
         for input in current { input.validateCapture() }
         // Restored USB preferences must prepare in quiet mode too; no visible
@@ -365,7 +366,13 @@ final class USBDeviceInput {
             do {
                 guard !lock.withLock({ retired }) else { return }
                 guard screenValid else { throw USBPreparationFailure(.identityMismatch, "USB capture identity is not verified") }
-                let fresh = try USBTouchClient(physicalID: physicalID)
+                // The worker and broker bind to the full USB UDID, not to the
+                // app's capture identity (an opaque UUID on macOS 27).
+                let usbUDID: String
+                do { usbUDID = try USBPhysicalIdentity.shared.udid(for: physicalID) }
+                catch { throw USBPreparationFailure(.identityMismatch, "USB physical identity unconfirmed: \(error)") }
+                guard screenValid else { throw USBPreparationFailure(.identityMismatch, "USB capture identity changed while resolving the device") }
+                let fresh = try USBTouchClient(physicalID: usbUDID)
                 // A failed capture/dimension check still owns a live worker;
                 // retain it for shutdown/transition release confirmation.
                 lock.withLock {

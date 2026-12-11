@@ -19,6 +19,13 @@ enum USBIdentityScreenshot {
 
     static func capture(physicalID: String, timeout: TimeInterval) -> CaptureIdentityVerifier.Screenshot {
         guard let executable = Bundle.main.executableURL else { return .failed }
+        // The caller passes the app's capture identity; only the resolved full
+        // USB UDID can address an independent screenshot. An unresolved
+        // identity fails closed instead of guessing which phone to capture.
+        guard let usbUDID = try? USBPhysicalIdentity.shared.udid(for: physicalID) else {
+            log("capture identity screenshot unresolved for \(physicalID)")
+            return .failed
+        }
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("iphone-use-capture-identity-\(UUID().uuidString)")
         do {
@@ -32,7 +39,7 @@ enum USBIdentityScreenshot {
         else { return .failed }
         defer { try? handle.close() }
         let status = run(
-            executable: executable, arguments: [workerArgument, physicalID, output.path],
+            executable: executable, arguments: [workerArgument, usbUDID, output.path],
             timeout: timeout, diagnostic: handle)
         if status == unavailableExitCode {
             let detail = (try? String(contentsOf: diagnostic, encoding: .utf8)) ?? ""
@@ -124,7 +131,7 @@ enum CoreDeviceIdentityScreenshot {
     }
 
     static func screenshotPort(peer: [String: Any], physicalID: String) throws -> UInt16 {
-        guard (peer["Properties"] as? [String: Any])?["UniqueDeviceID"] as? String == physicalID else {
+        guard NativeDDIInspection.sameIdentity((peer["Properties"] as? [String: Any])?["UniqueDeviceID"] as? String, physicalID) else {
             throw Failure.identityMismatch
         }
         guard let services = peer["Services"] as? [String: Any] else { throw Failure.invalidReply }
@@ -321,29 +328,5 @@ private final class NativeUSBDeviceServices {
                 guard let array = value as? [Any] else { throw Failure.invalidReply }
                 return array
             })
-    }
-}
-
-extension Process {
-    /// Deadline for a directly owned child only; never terminates other sessions.
-    /// Launch errors, timeout and signal exit remain distinct to each caller.
-    func run(timeout: TimeInterval, onPoll: (() -> Void)? = nil) throws -> Bool {
-        let finished = DispatchSemaphore(value: 0)
-        terminationHandler = { _ in finished.signal() }
-        try run()
-        let deadline = DispatchTime.now() + timeout
-        if let onPoll {
-            while true {
-                if finished.wait(timeout: min(deadline, .now() + .milliseconds(100))) == .success { return true }
-                if DispatchTime.now() >= deadline { break }
-                onPoll()
-            }
-        } else if finished.wait(timeout: deadline) == .success { return true }
-        if isRunning { terminate() }
-        if finished.wait(timeout: .now() + 1) == .timedOut {
-            if isRunning { kill(processIdentifier, SIGKILL) }
-            _ = finished.wait(timeout: .now() + 1)
-        }
-        return false
     }
 }

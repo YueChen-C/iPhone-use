@@ -230,7 +230,7 @@ enum DDITransaction {
     private static func validateDevice(_ report: NativeDDIInspection.Report, _ plan: Plan) throws {
         guard report.physicalID == plan.physicalID, report.productType == plan.productType,
               report.productVersion == plan.productVersion, report.productBuild == plan.productBuild,
-              report.frameworkVersion == NativeDDIInspection.frameworkVersion else {
+              NativeDDIInspection.supportedFrameworkVersions.contains(report.frameworkVersion) else {
             throw DDIManagementError("DDI physical device/OS/host changed; no fallback")
         }
     }

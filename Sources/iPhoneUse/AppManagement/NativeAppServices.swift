@@ -128,7 +128,7 @@ enum NativeAppServices {
     static let signalFeature = "com.apple.coredevice.feature.sendsignaltoprocess"
 
     static func port(peer: [String: Any], device: String, requiring features: [String]) throws -> UInt16 {
-        guard (peer["Properties"] as? [String: Any])?["UniqueDeviceID"] as? String == device else {
+        guard NativeDDIInspection.sameIdentity((peer["Properties"] as? [String: Any])?["UniqueDeviceID"] as? String, device) else {
             throw AXDTX.Failure("RSD physical UDID mismatch; refusing AppService operation")
         }
         guard let service = (peer["Services"] as? [String: Any])?[serviceName] as? [String: Any],

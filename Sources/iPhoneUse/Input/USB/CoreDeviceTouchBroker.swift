@@ -31,12 +31,31 @@ enum CoreDeviceTouchBroker {
         }
     }
 
-    // Verified on installed CoreDevice397.24. These are feature identifiers,
-    // NOT the newer upstream actionIdentifier dialect or a mechanical rename.
-    static func featureRequest(_ feature: String, input: xpc_object_t,
+    /// CoreDevice request dialect. macOS 26 (CoreDevice 397.24) dispatches a
+    /// feature straight to its action; macOS 27 (CoreDevice 651.x) requires the
+    /// explicit `CoreDevice.actionIdentifier` and a `requirements` assertion
+    /// schema. Verified on installed 397.24 and 651.13.5.
+    enum Dialect: String, Equatable {
+        case legacy
+        case actionIdentifier
+    }
+
+    static let legacyVersions: Set<String> = ["397.24"]
+    static let actionIdentifierMajor = "651"
+
+    static func dialect(forInstalledVersion version: String) throws -> Dialect {
+        if legacyVersions.contains(version) { return .legacy }
+        if version.hasPrefix(actionIdentifierMajor + ".") { return .actionIdentifier }
+        throw USBPreparationFailure(
+            .hostUnsupported,
+            "Broker dialect verified only for installed CoreDevice397.24 or 651.13.5; refusing to guess for \(version)")
+    }
+
+    static func featureRequest(_ feature: String, action: String?, input: xpc_object_t,
                               deviceIdentifier: String, version: String) -> xpc_object_t {
         let request = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(request, "CoreDevice.featureIdentifier", feature)
+        if let action { xpc_dictionary_set_string(request, "CoreDevice.actionIdentifier", action) }
         xpc_dictionary_set_value(request, "CoreDevice.action", xpc_dictionary_create(nil, nil, 0))
         xpc_dictionary_set_string(request, "CoreDevice.deviceIdentifier", deviceIdentifier)
         xpc_dictionary_set_string(request, "CoreDevice.invocationIdentifier", UUID().uuidString)
@@ -55,22 +74,52 @@ enum CoreDeviceTouchBroker {
         return request
     }
 
-    static func assertionInput(endpoint: xpc_endpoint_t) -> xpc_object_t {
+    // Native397.24 RequiredPreparedness bits: developer mode1, DDI2, extended
+    // device info4, power8. CoreDevice 651 expresses the same four requirements
+    // as fully qualified device-state identifiers.
+    static let actionIdentifierDeviceStates = [
+        "com.apple.coredevice.developerModeEnabledIfRequired",
+        "com.apple.coredevice.coreDeviceServicesLoaded",
+        "com.apple.coredevice.extendedDeviceInfoLoaded",
+        "com.apple.coredevice.powerAssertionTaken",
+    ]
+
+    static func assertionInput(endpoint: xpc_endpoint_t, dialect: Dialect) -> xpc_object_t {
         let input = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(input, "reason", "iphone-use native USB control session")
-        // Native397.24 RequiredPreparedness bits: developer mode1, DDI2,
-        // extended device info4, power8. No newer requirements.deviceStates.
-        let options = xpc_dictionary_create(nil, nil, 0)
-        xpc_dictionary_set_int64(options, "requiredPreparedness", 15)
-        xpc_dictionary_set_value(input, "options", options)
+        switch dialect {
+        case .legacy:
+            let options = xpc_dictionary_create(nil, nil, 0)
+            xpc_dictionary_set_int64(options, "requiredPreparedness", 15)
+            xpc_dictionary_set_value(input, "options", options)
+        case .actionIdentifier:
+            let requirements = xpc_dictionary_create(nil, nil, 0)
+            let states = xpc_array_create(nil, 0)
+            for identifier in actionIdentifierDeviceStates {
+                let state = xpc_dictionary_create(nil, nil, 0)
+                xpc_dictionary_set_string(state, "identifier", identifier)
+                xpc_array_append_value(states, state)
+            }
+            xpc_dictionary_set_value(requirements, "deviceStates", states)
+            xpc_dictionary_set_value(requirements, "capabilities", xpc_array_create(nil, 0))
+            xpc_dictionary_set_value(input, "requirements", requirements)
+        }
         xpc_dictionary_set_value(input, "endpoint", endpoint)
         return input
     }
 
+    /// CoreDevice 397.24 names the fulfilment event after CoreDeviceService;
+    /// CoreDevice 651.x moved it into the CoreDevice module. Both are accepted
+    /// only with a matching updated `deviceInfo.identifier`.
+    static let fulfilledTypeNames: Set<String> = [
+        "CoreDeviceService.AssertionFulfilledMessage",
+        "CoreDevice.AssertionFulfilledMessage",
+    ]
+
     static func fulfilledIdentifier(_ message: xpc_object_t, deviceIdentifier: String) -> String? {
         guard xpc_get_type(message) == XPC_TYPE_DICTIONARY,
               let type = xpc_dictionary_get_string(message, "mangledTypeName"),
-              String(cString: type) == "CoreDeviceService.AssertionFulfilledMessage",
+              fulfilledTypeNames.contains(String(cString: type)),
               let value = xpc_dictionary_get_value(message, "value"),
               let identifier = xpc_dictionary_get_value(value, "identifier"),
               xpc_get_type(identifier) == XPC_TYPE_UUID, let assertionBytes = xpc_uuid_get_bytes(identifier),
@@ -82,6 +131,31 @@ enum CoreDeviceTouchBroker {
             return nil
         }
         return NSUUID(uuidBytes: assertionBytes).uuidString
+    }
+
+    /// The device identity is a top-level `udid` string on CoreDevice 397.24 and
+    /// a descriptor entry inside `deviceInfo.values` on 651.x. Never fall back
+    /// to the device name, a prefix or the CoreDevice identifier.
+    static func deviceUDID(_ info: xpc_object_t?) -> String? {
+        guard let info, xpc_get_type(info) == XPC_TYPE_DICTIONARY else { return nil }
+        if let udid = xpc_dictionary_get_string(info, "udid") { return String(cString: udid) }
+        guard let values = xpc_dictionary_get_value(info, "values"), xpc_get_type(values) == XPC_TYPE_ARRAY else {
+            return nil
+        }
+        var found: String?
+        xpc_array_apply(values) { _, entry in
+            guard xpc_get_type(entry) == XPC_TYPE_DICTIONARY,
+                  let descriptor = xpc_dictionary_get_value(entry, "descriptorIdentifier"),
+                  let key = xpc_dictionary_get_string(descriptor, "key"),
+                  String(cString: key) == "udid",
+                  let value = xpc_dictionary_get_value(entry, "value"),
+                  xpc_get_type(value) == XPC_TYPE_STRING,
+                  let text = xpc_string_get_string_ptr(value)
+            else { return true }
+            found = String(cString: text)
+            return false
+        }
+        return found
     }
 
     static func withSession(physicalID: String, body: (xpc_connection_t, DispatchQueue, String, String) throws -> Void) throws {
@@ -99,9 +173,7 @@ enum CoreDeviceTouchBroker {
         typealias Initialize = @convention(c) () -> Void
         unsafeBitCast(add, to: AddBundle.self)(bundle)
         unsafeBitCast(initialize, to: Initialize.self)()
-        guard version == "397.24" else {
-            throw USBPreparationFailure(.hostUnsupported, "Broker dialect verified only for installed CoreDevice397.24; refusing to guess for \(version)")
-        }
+        let dialect = try dialect(forInstalledVersion: version)
 
         let queue = DispatchQueue(label: "iphone-use.native-usb-touch.broker")
         let service = xpc_connection_create("com.apple.CoreDevice.CoreDeviceService", queue)
@@ -146,7 +218,7 @@ enum CoreDeviceTouchBroker {
         var matches: [String] = []
         xpc_array_apply(devices) { _, device in
             if let info = xpc_dictionary_get_value(device, "deviceInfo"),
-               let udid = xpc_dictionary_get_string(info, "udid"), String(cString: udid) == physicalID,
+               let udid = deviceUDID(info), NativeDDIInspection.sameIdentity(udid, physicalID),
                let key = xpc_dictionary_get_value(info, "identifier"),
                xpc_get_type(key) == XPC_TYPE_UUID, let bytes = xpc_uuid_get_bytes(key) {
                 matches.append(NSUUID(uuidBytes: bytes).uuidString)
@@ -175,9 +247,11 @@ enum CoreDeviceTouchBroker {
         defer {
             xpc_connection_cancel(listener); peers.cancel()
         }
-        let assertion = featureRequest("com.apple.coredevice.feature.acquireusageassertion",
-                                      input: assertionInput(endpoint: xpc_endpoint_create(listener)),
-                                      deviceIdentifier: deviceIdentifier, version: version)
+        let assertion = featureRequest(
+            "com.apple.coredevice.feature.acquireusageassertion",
+            action: dialect == .actionIdentifier ? "com.apple.coredevice.action.acquireusageassertion" : nil,
+            input: assertionInput(endpoint: xpc_endpoint_create(listener), dialect: dialect),
+            deviceIdentifier: deviceIdentifier, version: version)
         xpc_connection_send_message_with_reply(service, assertion, queue) { reply in
             assertionReply.put(reply); fulfilled.signal()
         }
@@ -191,7 +265,7 @@ enum CoreDeviceTouchBroker {
         guard let value = xpc_dictionary_get_value(reply, "value"),
               let updated = xpc_dictionary_get_value(value, "updatedSnapshot"),
               let info = xpc_dictionary_get_value(updated, "deviceInfo"),
-              let udid = xpc_dictionary_get_string(info, "udid"), String(cString: udid) == physicalID else {
+              let udid = deviceUDID(info), NativeDDIInspection.sameIdentity(udid, physicalID) else {
             throw USBPreparationFailure(.identityMismatch, "USB assertion physical identity mismatch")
         }
         try body(service, queue, deviceIdentifier, version)
@@ -199,10 +273,13 @@ enum CoreDeviceTouchBroker {
 
     static func connect(_ name: String, service: xpc_connection_t, queue: DispatchQueue,
                         deviceIdentifier: String, version: String) throws -> USBRemoteXPC {
+        let dialect = try dialect(forInstalledVersion: version)
         let input = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(input, "serviceName", name)
-        let request = featureRequest("com.apple.dt.servicesocket.create", input: input,
-                                     deviceIdentifier: deviceIdentifier, version: version)
+        let request = featureRequest(
+            "com.apple.dt.servicesocket.create",
+            action: dialect == .actionIdentifier ? "com.apple.coredevice.action.createservicesocket" : nil,
+            input: input, deviceIdentifier: deviceIdentifier, version: version)
         let completed = DispatchSemaphore(value: 0), box = ReplyBox()
         xpc_connection_send_message_with_reply(service, request, queue) { box.put($0); completed.signal() }
         guard completed.wait(timeout: .now() + 7) == .success, let response = box.get(),

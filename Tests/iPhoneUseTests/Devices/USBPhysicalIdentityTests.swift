@@ -1,0 +1,205 @@
+import XCTest
+@testable import iPhoneUse
+
+final class USBPhysicalIdentityTests: XCTestCase {
+    private final class MemoryStore: USBPhysicalIdentityStore {
+        var values: [String: String]
+        private(set) var saves = 0
+        init(_ values: [String: String] = [:]) { self.values = values }
+        func load() -> [String: String] { values }
+        func save(_ bindings: [String: String]) {
+            values = bindings
+            saves += 1
+        }
+    }
+
+    private final class DeviceList {
+        var result: Result<[String], Error>
+        private(set) var calls = 0
+        init(_ result: Result<[String], Error>) { self.result = result }
+        func load() throws -> [String] {
+            calls += 1
+            return try result.get()
+        }
+    }
+
+    private func makeResolver(
+        devices: DeviceList, store: MemoryStore = MemoryStore(), now: @escaping () -> Date = Date.init
+    ) -> USBPhysicalIdentity {
+        USBPhysicalIdentity(loadAttachedUDIDs: devices.load, store: store, now: now, cacheLifetime: 2)
+    }
+
+    private let opaque = "55CF8322-ED1A-4F7F-994E-BFB58571C45E"
+    private let udid = "00008101-0018242C3400001E"
+    private let secondUDID = "00008101-0018242C34000099"
+
+    func testDirectUSBIdentitiesNeverNeedAnAttachmentQuery() throws {
+        let devices = DeviceList(.failure(USBPhysicalIdentity.Failure.listing("unused")))
+        let resolver = makeResolver(devices: devices)
+        XCTAssertEqual(try resolver.udid(for: udid), udid)
+        XCTAssertEqual(try resolver.udid(for: udid.lowercased()), udid)
+        XCTAssertEqual(try resolver.udid(for: "000081010018242C3400001E"), udid)
+        XCTAssertEqual(try resolver.udid(for: "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678"),
+                       "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678")
+        XCTAssertEqual(devices.calls, 0, "A UDID-shaped identity is already physical")
+    }
+
+    func testLoneAttachedDeviceBindsAnOpaqueCaptureIdentityOnce() throws {
+        let devices = DeviceList(.success([udid.lowercased()]))
+        let store = MemoryStore()
+        let resolver = makeResolver(devices: devices, store: store)
+        XCTAssertEqual(try resolver.udid(for: opaque), udid)
+        XCTAssertEqual(store.values[opaque], udid)
+        XCTAssertEqual(store.saves, 1)
+        // Same result within the cache window without another enquiry.
+        XCTAssertEqual(try resolver.udid(for: opaque), udid)
+        XCTAssertEqual(devices.calls, 1)
+    }
+
+    func testMultipleAttachedDevicesStayUnresolvedAndAreNeverGuessed() throws {
+        let devices = DeviceList(.success([udid, secondUDID]))
+        let store = MemoryStore()
+        let resolver = makeResolver(devices: devices, store: store)
+        XCTAssertThrowsError(try resolver.udid(for: opaque)) { error in
+            guard case USBPhysicalIdentity.Failure.unresolved(let count) = error else {
+                return XCTFail("Expected unresolved identity, got \(error)")
+            }
+            XCTAssertEqual(count, 2)
+        }
+        XCTAssertTrue(store.values.isEmpty)
+        XCTAssertEqual(store.saves, 0)
+    }
+
+    func testLearnedBindingSupportsMultiDeviceSessionsWhileAttached() throws {
+        let store = MemoryStore([opaque: udid])
+        let devices = DeviceList(.success([udid, secondUDID]))
+        let resolver = makeResolver(devices: devices, store: store)
+        XCTAssertEqual(try resolver.udid(for: opaque), udid)
+        XCTAssertEqual(store.saves, 0)
+        // A detached binding is dropped and never reused: with two attached
+        // devices the identity is ambiguous again rather than re-targeted by
+        // name or order.
+        devices.result = .success([secondUDID, "00008101-0018242C340000AA"])
+        resolver.invalidate()
+        XCTAssertThrowsError(try resolver.udid(for: opaque))
+        XCTAssertFalse(store.values.keys.contains(opaque), "A detached binding must not linger")
+        XCTAssertEqual(store.saves, 1)
+
+        // Re-learning while the same phone is attached alone overwrites the
+        // dropped binding with its current exact UDID.
+        devices.result = .success([secondUDID])
+        resolver.invalidate()
+        XCTAssertEqual(try resolver.udid(for: opaque), secondUDID)
+        XCTAssertEqual(store.values[opaque], secondUDID)
+    }
+
+    func testDeviceListingFailureFailsClosedForOpaqueIdentities() throws {
+        let store = MemoryStore([opaque: udid])
+        let devices = DeviceList(.failure(USBPhysicalIdentity.Failure.listing("unavailable")))
+        let resolver = makeResolver(devices: devices, store: store)
+        XCTAssertThrowsError(try resolver.udid(for: opaque)) { error in
+            guard case USBPhysicalIdentity.Failure.listing = error else {
+                return XCTFail("Expected listing failure, got \(error)")
+            }
+        }
+        XCTAssertEqual(store.values[opaque], udid, "A failed listing must not erase an existing binding")
+    }
+
+    func testMalformedIdentitiesAreRejectedBeforeAnyDeviceWork() {
+        let devices = DeviceList(.success([udid]))
+        let resolver = makeResolver(devices: devices)
+        for value in ["", "   ", "device\nname", String(repeating: "x", count: 257)] {
+            XCTAssertThrowsError(try resolver.udid(for: value)) { error in
+                guard case USBPhysicalIdentity.Failure.malformedIdentity = error else {
+                    return XCTFail("Expected malformed identity, got \(error)")
+                }
+            }
+        }
+        XCTAssertEqual(devices.calls, 0)
+    }
+
+    func testAttachmentListingIsCachedUntilInvalidated() throws {
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let devices = DeviceList(.success([udid]))
+        let resolver = makeResolver(devices: devices, now: { clock })
+        XCTAssertEqual(try resolver.attachedUDIDs(), [udid])
+        XCTAssertEqual(try resolver.attachedUDIDs(), [udid])
+        XCTAssertEqual(devices.calls, 1)
+        clock = clock.addingTimeInterval(3)
+        XCTAssertEqual(try resolver.attachedUDIDs(), [udid])
+        XCTAssertEqual(devices.calls, 2)
+        resolver.invalidate()
+        XCTAssertEqual(try resolver.attachedUDIDs(), [udid])
+        XCTAssertEqual(devices.calls, 3)
+        XCTAssertEqual(try resolver.attachedUDIDs(forceRefresh: true), [udid])
+        XCTAssertEqual(devices.calls, 4)
+    }
+
+    func testLearnRejectsNonCanonicalTargetsAndKeepsBindingsBounded() {
+        let store = MemoryStore()
+        let resolver = makeResolver(devices: DeviceList(.success([udid])), store: store)
+        XCTAssertFalse(resolver.learn(identity: "", udid: udid))
+        XCTAssertFalse(resolver.learn(identity: opaque, udid: "not-a-udid"))
+        XCTAssertFalse(resolver.learn(identity: "bad\nidentity", udid: udid))
+        XCTAssertTrue(resolver.learn(identity: opaque, udid: udid))
+        XCTAssertEqual(store.values[opaque], udid)
+        // Bounded store: adding beyond the cap never grows without limit.
+        for index in 0..<(USBPhysicalIdentityFileStore.maximumBindings + 8) {
+            XCTAssertTrue(resolver.learn(identity: "capture-\(index)", udid: udid))
+        }
+        XCTAssertLessThanOrEqual(store.values.count, USBPhysicalIdentityFileStore.maximumBindings)
+    }
+}
+
+final class USBPhysicalIdentityFileStoreTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("usb-physical-identity-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+
+    override func tearDownWithError() throws {
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    private var file: URL { directory.appendingPathComponent("bindings.json") }
+    private let capture = "55CF8322-ED1A-4F7F-994E-BFB58571C45E"
+    private let udid = "00008101-0018242C3400001E"
+
+    func testRoundTripStoresCanonicalUDIDsAtRestrictedPermissions() throws {
+        let store = USBPhysicalIdentityFileStore(file: file)
+        store.save([capture: udid.lowercased()])
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(USBPhysicalIdentityFileStore(file: file).load(), [capture: udid])
+    }
+
+    func testCorruptOrOversizedFilesAreIgnored() throws {
+        try Data("not json".utf8).write(to: file)
+        XCTAssertTrue(USBPhysicalIdentityFileStore(file: file).load().isEmpty)
+        let huge = String(repeating: "x", count: 300 * 1024)
+        try Data(huge.utf8).write(to: file)
+        XCTAssertTrue(USBPhysicalIdentityFileStore(file: file).load().isEmpty)
+        XCTAssertTrue(USBPhysicalIdentityFileStore(file: file).load().isEmpty)
+    }
+
+    func testInvalidEntriesAreDroppedIndividually() throws {
+        let invalidKey = capture.replacingOccurrences(of: "55", with: "66")
+        let payload = """
+            {"schemaVersion":1,"bindings":{
+              "\(capture)":"\(udid)",
+              "name":"\(udid)",
+              "": "\(udid)",
+              "bad\\nkey":"\(udid)",
+              "\(invalidKey)":"not-a-udid"
+            }}
+            """
+        try Data(payload.utf8).write(to: file)
+        // Any bounded printable capture identity is a valid local key; only
+        // malformed keys and non-canonical UDIDs are dropped individually.
+        let loaded = USBPhysicalIdentityFileStore(file: file).load()
+        XCTAssertEqual(loaded, [capture: udid, "name": udid])
+    }
+}

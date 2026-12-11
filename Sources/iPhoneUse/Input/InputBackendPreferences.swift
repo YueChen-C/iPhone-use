@@ -14,8 +14,16 @@ final class InputBackendPreferences {
         lock.withLock { read() }
     }
 
+    /// The stored key is the app's capture identity, which macOS 27 publishes as
+    /// an opaque screen-capture UUID. It is a local route preference, never a
+    /// native device address; native paths resolve it separately.
+    static func isStorableIdentity(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128
+            && !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+    }
+
     func save(_ backend: InputBackendKind, physicalID: String) {
-        guard (try? NativeDDIInspection.validateIdentity(physicalID)) != nil else { return }
+        guard Self.isStorableIdentity(physicalID) else { return }
         lock.withLock {
             var values = read()
             values[physicalID] = backend
@@ -27,7 +35,7 @@ final class InputBackendPreferences {
         guard let values = defaults.dictionary(forKey: Self.defaultsKey) else { return [:] }
         var result: [String: InputBackendKind] = [:]
         for (id, value) in values {
-            guard (try? NativeDDIInspection.validateIdentity(id)) != nil,
+            guard Self.isStorableIdentity(id),
                 let value = value as? String, let backend = InputBackendKind(rawValue: value) else { continue }
             result[id] = backend
         }

@@ -30,7 +30,7 @@ final class AXRemoteTransport {
         if legacy { socket = tunnel; return }
         let discovery = try AXTunnelSocket(tunnel: tunnel, port: tunnel.rsdPort, local: 52001)
         let peer = try AXRSD.discover(socket: discovery)
-        guard (peer["Properties"] as? [String: Any])?["UniqueDeviceID"] as? String == device else {
+        guard NativeDDIInspection.sameIdentity((peer["Properties"] as? [String: Any])?["UniqueDeviceID"] as? String, device) else {
             throw AXDTX.Failure("RSD physical UDID mismatch; refusing AX connection")
         }
         guard let services = peer["Services"] as? [String: Any],

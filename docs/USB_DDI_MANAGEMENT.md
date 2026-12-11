@@ -78,6 +78,7 @@ unlocked desktop.
 Run the app's executable directly; no running GUI is required:
 
 ```sh
+iphone-use ddi devices
 iphone-use ddi inspect FULL_USB_UDID
 iphone-use ddi preflight /absolute/DDI.bundle /absolute/source-receipt.json iPhone13,2
 iphone-use ddi recovery
@@ -97,12 +98,32 @@ and sources, close owners cleanly, and explicitly authorize restoration separate
 Never delete the pending file to make input start.
 
 `inspect` uses the Apple-installed MobileDevice framework, limited to the verified
-arm64 ABI at version `1827.100.17.100.1`. It selects exactly one already-trusted USB
-device by its full physical UDID, reads product/build information and mounted-image
-metadata, and exits. It does not pair a device, acquire a touch usage assertion,
-prepare input, or change the mounted image. Names, prefixes, CoreDevice UUIDs and
-first-device fallback are not accepted. Failure to parse a reply is an error, not
-an empty mount list. This isolated CLI has a 30-second process deadline.
+arm64 ABI at versions `1827.100.17.100.1` (macOS 26) and `1860.2.5.100.2` (macOS 27.0);
+any other version is refused rather than guessed. Mount and unmount was
+hardware-verified on both listed versions: on macOS 27 (2026-12-11) the setup flow
+unmounted the host's auto-mounted image, mounted the pinned `27B52` / `651.32` image,
+verified the independent readback and HID readiness, and a second run reported
+`alreadyInstalled`. Unlisted framework versions still refuse mutation instead of
+guessing at an unverified ABI. It selects exactly one
+already-trusted USB device by its full physical UDID, reads product/build information
+and mounted-image metadata, and exits. It does not pair a device, acquire a touch
+usage assertion, prepare input, or change the mounted image. Names, prefixes,
+CoreDevice UUIDs and first-device fallback are not accepted. Failure to parse a
+reply is an error, not an empty mount list. This isolated CLI has a 30-second
+process deadline.
+
+`devices` is read-only enumeration: it lists attached USB iOS devices and their
+canonical full UDIDs (40 hexadecimal digits, or `8-16` hyphenated) without
+subscribing, starting a session, pairing, reading mounted images, or sending input.
+The app uses it to resolve its app-level screen identity to a physical USB UDID.
+macOS 27 publishes iOS screen-capture devices with an opaque CoreMediaIO UUID as
+`AVCaptureDevice.uniqueID` instead of the UDID older releases used. Native DDI and
+CoreDevice calls still require the exact UDID, so the app resolves the opaque
+capture UUID first: a lone attached USB device binds it once, and that binding is
+persisted in `~/Library/Application Support/iPhoneUse/usb-physical-identities.json`
+(0600, bounded, no symlinks) for later multi-device sessions. With several attached
+phones and no learned binding, the identity stays unconfirmed and native USB input
+is gated; the app never guesses by name, list order or prefix.
 
 `preflight` is offline and has a 120-second process deadline. It requires a local
 source receipt pinned independently of the bundle. All SHA256 values are lowercase

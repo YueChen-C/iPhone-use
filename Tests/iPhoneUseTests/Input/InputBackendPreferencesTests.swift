@@ -43,18 +43,27 @@ final class InputBackendPreferencesTests: XCTestCase {
         XCTAssertTrue(restarted.stop(waitTimeout: 1))
     }
 
-    func testRejectedChoiceAndMalformedRecordsCannotReplacePreferenceOrMatchByPrefix() {
+    /// The stored key is the app's capture identity, which macOS 27 publishes as
+    /// an opaque screen-capture UUID. Format is therefore not a UDID check; the
+    /// record must still be bounded/printable and only an exact key may match.
+    func testMalformedRecordsAreDroppedAndOpaqueKeysNeverMatchByPrefix() {
         let suite = "iPhoneUse.InputPreferenceTests.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set([modern: "ble", older: "invalid", "yue": "usb", "00008101": "usb"],
-                     forKey: InputBackendPreferences.defaultsKey)
+        defaults.set(
+            [modern: "ble", older: "invalid", "": "usb", "bad\nkey": "usb",
+             String(repeating: "x", count: 129): "usb"],
+            forKey: InputBackendPreferences.defaultsKey)
         let store = InputBackendPreferences(defaults: defaults)
         XCTAssertEqual(store.load(), [modern: .ble])
-        store.save(.usb, physicalID: "00008101")
-        XCTAssertEqual(store.load(), [modern: .ble])
+        let captureUUID = "55CF8322-ED1A-4F7F-994E-BFB58571C45E"
+        store.save(.usb, physicalID: captureUUID)
+        XCTAssertEqual(store.load()[captureUUID], .usb)
+        XCTAssertNil(store.load()["55CF8322"])
         let controller = USBInputController(requireUSB: { _ in throw USBBackendCompatibility.Failure.unavailable },
                                             preferences: store)
+        XCTAssertEqual(controller.selected(captureUUID), .usb)
+        XCTAssertEqual(controller.selected("55CF8322"), .ble, "No prefix matching between identities")
         XCTAssertThrowsError(try controller.selectAtLaunch(physicalID: modern))
         XCTAssertEqual(store.load()[modern], .ble)
         XCTAssertEqual(controller.selected(modern), .ble)
