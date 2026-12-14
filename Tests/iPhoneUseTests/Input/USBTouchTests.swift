@@ -341,6 +341,27 @@ final class USBTouchTests: XCTestCase {
         let response = ControlAPI.handle(.init(method: "POST", path: "/input/backend", query: [:], body: ["backend": "auto"]))
         XCTAssertEqual(response.status, 400)
     }
+    func testCaptureMatchesDisplayAllowsOnlyEvenPaddingOfOddDisplayAxes() {
+        // Exact matches (even and odd)
+        XCTAssertTrue(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1170, height: 2532), display: (1170, 2532)))
+        XCTAssertTrue(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1179, height: 2556), display: (1179, 2556)))
+        // CoreMediaIO YUV 4:2:0 pads odd hardware dimensions up to the next even integer
+        XCTAssertTrue(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1180, height: 2556), display: (1179, 2556)))
+        XCTAssertTrue(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1180, height: 2558), display: (1179, 2557)))
+        // Even axes must still match exactly (no +/-1 slack)
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1171, height: 2532), display: (1170, 2532)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1169, height: 2532), display: (1170, 2532)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1180, height: 2557), display: (1179, 2556)))
+        // Odd axes do not match -1, +2, swapped orientation, or another device
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1178, height: 2556), display: (1179, 2556)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1181, height: 2556), display: (1179, 2556)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 2556, height: 1180), display: (1179, 2556)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1290, height: 2796), display: (1179, 2556)))
+        // Reject non-positive, fractional, or non-finite values
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 0, height: 2556), display: (0, 2556)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: 1179.5, height: 2556), display: (1179, 2556)))
+        XCTAssertFalse(USBDeviceInput.captureMatchesDisplay(CGSize(width: Double.nan, height: 2556), display: (1179, 2556)))
+    }
 }
 
 final class USBTransportTests: XCTestCase {
