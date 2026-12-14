@@ -408,7 +408,7 @@ final class USBDeviceInput {
                 }
                 try fresh.waitUntilReady()
                 guard screenValid, let screen, let size = screen.size, let dimensions = fresh.dimensions,
-                      Int(size.width) == dimensions.0, Int(size.height) == dimensions.1 else {
+                      Self.captureMatchesDisplay(size, display: dimensions) else {
                     fresh.close(); throw USBPreparationFailure(.identityMismatch, "USB display/capture identity or dimensions changed")
                 }
                 lock.withLock {
@@ -685,6 +685,26 @@ final class USBDeviceInput {
     func retireAndWait() -> Bool {
         retire()
         return queue.sync { lock.withLock { client }?.closeAndWait() ?? true }
+    }
+
+    /// CoreMediaIO iOS screen capture delivers YUV 4:2:0 frames and pads odd
+    /// hardware display dimensions up to the next even integer (for example,
+    /// iPhone 14 Pro / 15 / 15 Pro / 16 report 1179x2556 via CoreDevice while
+    /// AVFoundation captures 1180x2556). Accept either an exact match or +1
+    /// even padding of an odd display dimension without relaxing even axes.
+    static func captureMatchesDisplay(_ capture: CGSize, display: (Int, Int)) -> Bool {
+        guard capture.width.isFinite, capture.height.isFinite,
+            capture.width > 0, capture.height > 0,
+            capture.width.rounded() == capture.width,
+            capture.height.rounded() == capture.height
+        else { return false }
+        return captureAxisMatchesDisplay(Int(capture.width), display: display.0)
+            && captureAxisMatchesDisplay(Int(capture.height), display: display.1)
+    }
+
+    private static func captureAxisMatchesDisplay(_ capture: Int, display: Int) -> Bool {
+        guard capture > 0, display > 0 else { return false }
+        return capture == display || (display % 2 == 1 && capture == display + 1)
     }
 }
 
