@@ -393,19 +393,30 @@ final class HIDPeripheral: NSObject, CBPeripheralManagerDelegate, CBCentralManag
         }
     }
 
-    /// A local transport barrier, not proof of the phone UI state. Fail closed
-    /// if CoreBluetooth backpressure keeps an old-session release queued.
-    func waitForInputDrain(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> Bool {
+    /// A local transport barrier, not proof that the phone consumed the report.
+    /// The returned uptime is after CoreBluetooth accepted every queued input
+    /// notification for this host/session; callers must still prove visual motion.
+    func waitForInputDrainBoundary(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> TimeInterval? {
+        guard timeout.isFinite, timeout >= 0 else { return nil }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         repeat {
-            let empty = queue.sync {
+            let drainedAt = queue.sync { () -> TimeInterval? in
                 self.drain()
-                return !self.connections.pending.contains { $0.host == host && $0.session == session && $0.channel.isInput }
+                guard !self.connections.pending.contains(where: {
+                    $0.host == host && $0.session == session && $0.channel.isInput
+                }) else { return nil }
+                return ProcessInfo.processInfo.systemUptime
             }
-            if empty { return true }
+            if let drainedAt { return drainedAt }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             Thread.sleep(forTimeInterval: 0.01)
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        return false
+        } while true
+        return nil
+    }
+
+    /// Compatibility wrapper for non-sampling input paths.
+    func waitForInputDrain(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> Bool {
+        waitForInputDrainBoundary(host: host, session: session, timeout: timeout) != nil
     }
 
     // MARK: GATT database

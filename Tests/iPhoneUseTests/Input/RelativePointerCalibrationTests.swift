@@ -820,4 +820,65 @@ final class RelativePointerCalibrationTests: XCTestCase {
             RelativePointerCalibration.requiresCalibration(
                 host: host, screenID: "00008030-001A690E2EC3802E", directory: directory))
     }
+
+    func testLegacyLowercaseAndCompactScreenProfilesReuseCanonicalPhysicalIdentity() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let canonical = "00008030-001A690E2EC3802E"
+        let lowercase = canonical.lowercased()
+        let compactLowercase = canonical.replacingOccurrences(of: "-", with: "").lowercased()
+        let owner = UUID()
+        let legacy = RelativePointerCalibration(
+            host: owner, screenWidth: 100, screenHeight: 200, reportInterval: 0.01,
+            distances: [0, 1, 3, 8, 20], screenID: lowercase)
+        func encodedFilename(_ id: String) -> String {
+            id.utf8.map { String(format: "%02x", $0) }.joined() + ".json"
+        }
+        let templateDirectory = directory.appendingPathComponent("by-screen", isDirectory: true)
+        let legacyTemplateURL = templateDirectory.appendingPathComponent(encodedFilename(lowercase))
+        let compactTemplateURL = templateDirectory.appendingPathComponent(encodedFilename(compactLowercase))
+        try FileManager.default.createDirectory(at: templateDirectory, withIntermediateDirectories: true)
+        let legacyData = try JSONEncoder().encode(legacy)
+        try legacyData.write(to: legacyTemplateURL)
+        try legacyData.write(to: compactTemplateURL)
+
+        let host = UUID()
+        let loaded = try XCTUnwrap(RelativePointerCalibration.loadMatchingScreen(
+            host: host, screenSize: nil, screenID: canonical, directory: directory))
+        XCTAssertEqual(loaded.host, host)
+        XCTAssertEqual(loaded.screenID, canonical)
+        XCTAssertEqual(loaded.distances, legacy.distances)
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(
+            host: host, screenID: canonical, directory: directory))
+
+        let snapshot = try RelativePointerCalibration.storageSnapshot(host: host, screenID: canonical, directory: directory)
+        let changedLegacy = RelativePointerCalibration(
+            host: owner, screenWidth: 100, screenHeight: 200, reportInterval: 0.01,
+            distances: [0, 2, 4, 9, 21], screenID: lowercase)
+        try JSONEncoder().encode(changedLegacy).write(to: legacyTemplateURL)
+        XCTAssertNotEqual(snapshot, try RelativePointerCalibration.storageSnapshot(
+            host: host, screenID: canonical, directory: directory))
+        XCTAssertNil(RelativePointerCalibration.loadMatchingScreen(
+            host: host, screenSize: nil, screenID: canonical, directory: directory),
+            "Conflicting dashed/compact legacy templates must not pick a curve arbitrarily")
+
+        let requirementDirectory = directory.appendingPathComponent("requirements", isDirectory: true)
+        try RelativePointerCalibration.markRequired(screenID: lowercase, directory: requirementDirectory)
+        let canonicalMarker = requirementDirectory.appendingPathComponent("required", isDirectory: true)
+            .appendingPathComponent(RelativePointerCalibration.screenFileURL(
+                screenID: canonical, directory: requirementDirectory).lastPathComponent)
+        try FileManager.default.removeItem(at: canonicalMarker)
+        let oldMarkerName = encodedFilename(compactLowercase)
+        let legacyMarker = requirementDirectory.appendingPathComponent("required", isDirectory: true)
+            .appendingPathComponent(oldMarkerName)
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "screenID": compactLowercase])
+            .write(to: legacyMarker)
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(
+            host: UUID(), screenID: canonical, directory: requirementDirectory))
+        try RelativePointerCalibration.clearRequirementAfterAbsoluteProof(
+            screenID: canonical.lowercased(), directory: requirementDirectory)
+        XCTAssertFalse(RelativePointerCalibration.requiresCalibration(
+            host: UUID(), screenID: canonical, directory: requirementDirectory))
+    }
+
 }

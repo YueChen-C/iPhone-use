@@ -64,6 +64,44 @@ enum CaptureScreenMapping {
         let run: UInt64
     }
 
+    /// A source pin is only a single-device admission proof when the exact
+    /// pinned USB entry is still the sole attached iOS device. It does not
+    /// establish a route in a multi-device topology.
+    static func currentSingleDevicePin(
+        sourcePin: USBValeriaConfigurator.PinnedUSBDevice?,
+        topology: USBValeriaConfigurator.IOSUSBTopologyObservation?
+    ) -> USBValeriaConfigurator.PinnedUSBDevice? {
+        guard let sourcePin, sourcePin.registryEntryID != 0,
+            case .observed(let attached) = topology,
+            attached.attachedEntryIDs.count == 1,
+            let current = attached.singleDevice,
+            attached.attachedEntryIDs.contains(current.registryEntryID),
+            current.registryEntryID == sourcePin.registryEntryID,
+            USBValeriaConfigurator.normalizedSerial(current.serial)
+                == USBValeriaConfigurator.normalizedSerial(sourcePin.serial)
+        else { return nil }
+        return current
+    }
+
+    /// Opaque capture UUIDs can be compared against an exact USB screenshot
+    /// only while one source and one physical phone are in the same verification
+    /// snapshot. This is a candidate, never a direct route or admission proof.
+    static func opaqueSingleDeviceCandidate(
+        sourceID: String, sourceCount: Int, sourceConnected: Bool, hasFrame: Bool,
+        knownUDID: String?, topology: USBValeriaConfigurator.IOSUSBTopologyObservation?
+    ) -> String? {
+        guard sourceCount == 1, sourceConnected, hasFrame,
+            USBValeriaConfigurator.isOpaqueCaptureUUID(sourceID), knownUDID == nil,
+            case .observed(let attached) = topology,
+            attached.attachedEntryIDs.count == 1,
+            let pin = attached.singleDevice,
+            attached.attachedEntryIDs.contains(pin.registryEntryID),
+            let serial = pin.serial,
+            let udid = NativeDDIInspection.canonicalUDID(serial)
+        else { return nil }
+        return udid
+    }
+
     static func usbEntries(
         sourceIDs: Set<String>, devices: [USBValeriaConfigurator.PinnedUSBDevice]
     ) -> [String: UInt64] {

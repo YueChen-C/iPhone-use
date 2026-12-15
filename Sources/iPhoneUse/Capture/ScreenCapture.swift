@@ -93,6 +93,12 @@ enum CaptureShutdownCoordinator {
 /// Resolves single-device USB physical pinning outside manager locks so
 /// `manager.lock -> USBValeriaConfigurator.queue` lock-order edges never exist.
 enum CaptureDiscoveryPinResolver {
+    static func needsPinRefresh(
+        sourceExists: Bool, hasPin: Bool, singleDeviceAvailable: Bool
+    ) -> Bool {
+        !sourceExists || (!hasPin && singleDeviceAvailable)
+    }
+
     static func prequerySingleDevicePin(
         discoveredIDs: [String],
         needsNewSourceForID: (String) -> Bool,
@@ -129,6 +135,16 @@ enum CaptureDiscoveryPinResolver {
             discoveredIDs: discoveredIDs,
             needsNewSourceForID: needsNewSourceForID,
             querySingleIOSDevice: querySingleIOSDevice)
+    }
+}
+
+enum CaptureSingleDeviceAdmission {
+    static func canAssume(
+        requiresDisplayVerification: Bool,
+        discoveredDeviceCount: Int,
+        sourceWasPinnedToCurrentDevice: Bool
+    ) -> Bool {
+        !requiresDisplayVerification && discoveredDeviceCount == 1 && sourceWasPinnedToCurrentDevice
     }
 }
 
@@ -589,7 +605,14 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             needsNewSourceForID: { id in
                 lock.withLock {
                     guard !isStopped else { return false }
-                    if sources[id] == nil { return true }
+                    guard let source = sources[id] else { return true }
+                    // A source can start before the USB registry has finished
+                    // enumerating. Retry the exact single-device pin once it
+                    // becomes available instead of retaining an unpinned
+                    // opaque capture UUID indefinitely.
+                    if CaptureDiscoveryPinResolver.needsPinRefresh(
+                        sourceExists: true, hasPin: source.pinnedUSBDevice != nil,
+                        singleDeviceAvailable: observed?.singleDevice != nil) { return true }
                     guard let previous = sourceUSBEntries[id], let current = currentEntries[id] else { return false }
                     return previous != current
                 }
@@ -613,6 +636,10 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             refreshLifecycle = lifecycleGeneration
             let topologyChanged = usbTopology != topology || usbEntries != currentEntries
             usbTopology = topology
+            // A pin discovered after this source began is only a candidate for
+            // independent identity verification. It must not be attached to
+            // the live source, or a later one-device snapshot could promote
+            // an old opaque stream to a newly attached physical phone.
             let replacedAttachments = Set(sourceUSBEntries.compactMap { id, previous in
                 currentEntries[id].flatMap { $0 == previous ? nil : id }
             })
@@ -671,7 +698,8 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 )
             }
             let multiDevice = activeIDs.count > 1 || (observed?.attachedEntryIDs.count ?? 0) > 1
-            changed = topologyChanged || before != provenRoutes.count || (multiDevice && !requiresDisplayVerification)
+            changed = changed || topologyChanged || before != provenRoutes.count
+                || (multiDevice && !requiresDisplayVerification)
             if changed || Set(sources.keys) != activeIDs {
                 for screen in screens.values {
                     screen.setDisplayIdentityConfirmed(stable[screen.id] == screen.sourceID)
@@ -761,12 +789,13 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 sourceRecovery.retain(sources: activeInstances)
                 identityGeneration &+= 1
                 if multiDevice { requiresDisplayVerification = true }
-                let canAssumeSingle = !requiresDisplayVerification && present.count == 1
-                    && observed?.singleDevice.map { pin in
-                        sources.values.contains {
-                            usbEntries[$0.id] == pin.registryEntryID || $0.pinnedUSBDevice == pin
-                        }
-                    } == true
+                let canAssumeSingle = CaptureSingleDeviceAdmission.canAssume(
+                    requiresDisplayVerification: requiresDisplayVerification,
+                    discoveredDeviceCount: present.count,
+                    sourceWasPinnedToCurrentDevice: sources.count == 1 && sources.values.contains {
+                        CaptureScreenMapping.currentSingleDevicePin(
+                            sourcePin: $0.pinnedUSBDevice, topology: topology) != nil
+                    })
                 if sources.isEmpty || canAssumeSingle {
                     verificationState = .singleDevice
                 } else {
@@ -912,6 +941,18 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 || (verificationState == .singleDevice && !requiresDisplayVerification)
             let expectedSize = proven[entry.key] == entry.value ? confirmedSizes[entry.key] : nil
             let previous = previousScreens[entry.key]
+            let currentSinglePin: USBValeriaConfigurator.PinnedUSBDevice? = {
+                guard displayConfirmed, verificationState == .singleDevice,
+                    !requiresDisplayVerification, sources.count == 1,
+                    source.id == entry.key
+                else { return nil }
+                return CaptureScreenMapping.currentSingleDevicePin(
+                    sourcePin: source.pinnedUSBDevice, topology: usbTopology)
+            }()
+            let profileID = NativeDDIInspection.canonicalUDID(entry.key)
+                ?? (proven[entry.key] == entry.value
+                    ? USBPhysicalIdentity.shared.knownUDID(for: entry.key) : nil)
+                ?? currentSinglePin.flatMap { $0.serial.flatMap(NativeDDIInspection.canonicalUDID) }
             if !displayConfirmed, let previous, !previous.displayIdentityConfirmed,
                 previous.sourceInstanceID == source.instanceID, previous.expectedSize == expectedSize {
                 result[entry.key] = previous
@@ -919,7 +960,8 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             }
             let identity = associationIdentities.identity(physicalID: entry.key, isConfirmed: displayConfirmed)
             if let previous, previous.sourceInstanceID == source.instanceID,
-                previous.associationIdentity == identity, previous.expectedSize == expectedSize {
+                previous.associationIdentity == identity, previous.expectedSize == expectedSize,
+                previous.profileScreenID == profileID {
                 previous.setDisplayIdentityConfirmed(displayConfirmed)
                 result[entry.key] = previous
                 return
@@ -927,7 +969,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             result[entry.key] = ScreenCaptureSession(
                 id: entry.key, name: physical.name, source: source,
                 associationIdentity: identity, displayIdentityConfirmed: displayConfirmed,
-                expectedSize: expectedSize)
+                expectedSize: expectedSize, profileScreenID: profileID)
         }
         for (id, previous) in previousScreens where screens[id] !== previous {
             previous.setDisplayIdentityConfirmed(false)
@@ -971,11 +1013,12 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
     private func opaqueUSBBindingCandidate(
         sources: [String: ScreenCaptureSource], topology: USBValeriaConfigurator.IOSUSBTopologyObservation?
     ) -> [String: String] {
-        guard sources.count == 1, let (id, source) = sources.first, source.isDeviceConnected, source.hasFrame,
-              USBValeriaConfigurator.isOpaqueCaptureUUID(id), USBPhysicalIdentity.shared.knownUDID(for: id) == nil,
-              case .observed(let attached) = topology,
-              let pin = attached.singleDevice, source.pinnedUSBDevice == pin,
-              let serial = pin.serial, let udid = NativeDDIInspection.canonicalUDID(serial) else { return [:] }
+        guard let (id, source) = sources.first,
+            let udid = CaptureScreenMapping.opaqueSingleDeviceCandidate(
+                sourceID: id, sourceCount: sources.count, sourceConnected: source.isDeviceConnected,
+                hasFrame: source.hasFrame, knownUDID: USBPhysicalIdentity.shared.knownUDID(for: id),
+                topology: topology)
+        else { return [:] }
         return [id: udid]
     }
 
@@ -983,11 +1026,12 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
         generation: UInt64, sources: [String: ScreenCaptureSource], recoveryAttempt: Int
     ) {
         let isCurrent = { self.lock.withLock { !self.isStopped && self.identityGeneration == generation } }
-        let snapshot = lock.withLock { () -> ([String: String], USBValeriaConfigurator.IOSUSBTopologyObservation?)? in
+        let snapshot = lock.withLock {
+            () -> ([String: String], USBValeriaConfigurator.IOSUSBTopologyObservation?, [String: UInt64], [String: UInt64])? in
             guard !isStopped, identityGeneration == generation else { return nil }
-            return (stableMappings(), usbTopology)
+            return (stableMappings(), usbTopology, usbEntries, sourceUSBEntries)
         }
-        guard let (retained, topology) = snapshot else { return }
+        guard let (retained, topology, currentEntries, sourceEntries) = snapshot else { return }
         let candidates = opaqueUSBBindingCandidate(sources: sources, topology: topology)
         let runs = sources.mapValues(\.captureRun)
         let sizes = sources.compactMapValues(\.size)
@@ -1028,7 +1072,8 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                     || previousSessions != screens.mapValues(ObjectIdentifier.init)
             }
             guard sources.mapValues(\.captureRun) == runs, sources.compactMapValues(\.size) == sizes,
-                stableMappings() == retained, usbTopology == topology
+                stableMappings() == retained, usbTopology == topology,
+                usbEntries == currentEntries, sourceUSBEntries == sourceEntries
             else {
                 // Never commit screenshots across a capture restart or a change
                 // in retained proof. No stale completion can reopen the gate.
@@ -1127,6 +1172,9 @@ final class ScreenCaptureSession {
     private let source: ScreenCaptureSource
     private let displayIdentity: CaptureDisplayIdentity
     let expectedSize: CGSize?
+    /// Stable physical identity for calibration, attached to this screen
+    /// instance rather than the short-lived presentation enumeration cache.
+    let profileScreenID: String?
 
     var sourceID: String { source.id }
     var sourceInstanceID: UUID { source.instanceID }
@@ -1140,7 +1188,7 @@ final class ScreenCaptureSession {
 
     fileprivate init(
         id: String, name: String, source: ScreenCaptureSource, associationIdentity: UUID,
-        displayIdentityConfirmed: Bool, expectedSize: CGSize? = nil
+        displayIdentityConfirmed: Bool, expectedSize: CGSize? = nil, profileScreenID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -1148,6 +1196,7 @@ final class ScreenCaptureSession {
         self.associationIdentity = associationIdentity
         displayIdentity = CaptureDisplayIdentity(confirmed: displayIdentityConfirmed)
         self.expectedSize = expectedSize
+        self.profileScreenID = profileScreenID
     }
 
     fileprivate func setDisplayIdentityConfirmed(_ confirmed: Bool) {
@@ -1206,6 +1255,67 @@ final class ScreenCaptureSession {
             source.thumbnail(width: width, height: height, expectedSize: expectedSize)
         }
         return displayIdentity.read(read) ?? read()
+    }
+
+    /// A probe observation must come from a frame published after its previous
+    /// sample; repeatedly reading the same cached frame is not motion evidence.
+    func thumbnailObservation(
+        width: Int, height: Int, afterSequence: UInt64, timeout: TimeInterval = 0.5
+    ) -> (pixels: [UInt8], sequence: UInt64, receivedAt: TimeInterval)? {
+        guard timeout.isFinite, timeout >= 0 else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        repeat {
+            let read = { [self] in
+                source.thumbnailObservation(
+                    width: width, height: height, afterSequence: afterSequence, expectedSize: expectedSize)
+            }
+            if let result = displayIdentity.read(read) ?? read() { return result }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+            Thread.sleep(forTimeInterval: min(0.01, max(0, deadline - ProcessInfo.processInfo.systemUptime)))
+        } while true
+        return nil
+    }
+
+    func pairingObservation(
+        width: Int, height: Int, includeFullResolution: Bool,
+        afterSequence: UInt64, afterReceivedAt: TimeInterval, expectedCaptureRun: UInt64,
+        timeout: TimeInterval = 0.75
+    ) -> CaptureProbeObservation? {
+        guard timeout.isFinite, timeout >= 0 else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        repeat {
+            let read = { [self] in
+                source.pairingObservation(
+                    width: width, height: height, includeFullResolution: includeFullResolution,
+                    afterSequence: afterSequence, afterReceivedAt: afterReceivedAt,
+                    expectedCaptureRun: expectedCaptureRun, expectedSize: expectedSize)
+            }
+            if let result = displayIdentity.read(read) ?? read() { return result }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+            Thread.sleep(forTimeInterval: min(0.01, max(0, deadline - ProcessInfo.processInfo.systemUptime)))
+        } while true
+        return nil
+    }
+
+    var captureRun: UInt64 { source.captureRun }
+}
+
+struct CaptureProbeObservation {
+    let pixels: [UInt8]
+    let fullResolutionPixels: [UInt8]?
+    let sequence: UInt64
+    let receivedAt: TimeInterval
+    let captureRun: UInt64
+}
+
+enum CaptureFrameFreshness {
+    static func isUsable(
+        sequence: UInt64, after previous: UInt64, receivedAt: TimeInterval,
+        now: TimeInterval, maximumAge: TimeInterval = 1, afterReceivedAt: TimeInterval? = nil
+    ) -> Bool {
+        sequence > previous && receivedAt.isFinite && now.isFinite && maximumAge.isFinite
+            && maximumAge >= 0 && receivedAt <= now && now - receivedAt <= maximumAge
+            && (afterReceivedAt.map { $0.isFinite && receivedAt > $0 } ?? true)
     }
 }
 
@@ -1549,6 +1659,8 @@ final class ScreenCaptureSource:
     let name: String
     let instanceID = UUID()
     let device: AVCaptureDevice
+    /// Set only when the source is created from the exact current USB topology.
+    /// Later topology observations may be verifier candidates, never mutations.
     let pinnedUSBDevice: USBValeriaConfigurator.PinnedUSBDevice?
 
     private let session = AVCaptureSession()
@@ -1822,6 +1934,48 @@ final class ScreenCaptureSource:
         guard let frame = frames.snapshot(), Self.accepts(frame, expectedSize: expectedSize) else { return nil }
         let buffer = frame.buffer
         return Self.grayscale(buffer, width: width, height: height)
+    }
+
+    func thumbnailObservation(
+        width: Int, height: Int, afterSequence: UInt64, expectedSize: CGSize? = nil
+    ) -> (pixels: [UInt8], sequence: UInt64, receivedAt: TimeInterval)? {
+        guard let frame = frames.snapshot(),
+            CaptureFrameFreshness.isUsable(
+                sequence: frame.sequence, after: afterSequence, receivedAt: frame.receivedAt,
+                now: ProcessInfo.processInfo.systemUptime),
+            Self.accepts(frame, expectedSize: expectedSize),
+            let pixels = Self.grayscale(frame.buffer, width: width, height: height)
+        else { return nil }
+        return (pixels, frame.sequence, frame.receivedAt)
+    }
+
+    func pairingObservation(
+        width: Int, height: Int, includeFullResolution: Bool,
+        afterSequence: UInt64, afterReceivedAt: TimeInterval, expectedCaptureRun: UInt64,
+        expectedSize: CGSize? = nil
+    ) -> CaptureProbeObservation? {
+        let run = lifecycle.captureRun
+        guard run == expectedCaptureRun,
+            let frame = frames.snapshot(),
+            CaptureFrameFreshness.isUsable(
+                sequence: frame.sequence, after: afterSequence, receivedAt: frame.receivedAt,
+                now: ProcessInfo.processInfo.systemUptime, afterReceivedAt: afterReceivedAt),
+            Self.accepts(frame, expectedSize: expectedSize),
+            let pixels = Self.grayscale(frame.buffer, width: width, height: height)
+        else { return nil }
+        let fullResolutionPixels: [UInt8]?
+        if includeFullResolution {
+            let fullWidth = CVPixelBufferGetWidth(frame.buffer)
+            let fullHeight = CVPixelBufferGetHeight(frame.buffer)
+            guard let full = Self.grayscale(frame.buffer, width: fullWidth, height: fullHeight) else { return nil }
+            fullResolutionPixels = full
+        } else {
+            fullResolutionPixels = nil
+        }
+        guard lifecycle.captureRun == run else { return nil }
+        return CaptureProbeObservation(
+            pixels: pixels, fullResolutionPixels: fullResolutionPixels,
+            sequence: frame.sequence, receivedAt: frame.receivedAt, captureRun: run)
     }
 
     /// Render outside the frame-state lock. Retaining the snapshot keeps this

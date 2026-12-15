@@ -147,16 +147,25 @@ final class HIDPeripheral {
             connections.removePending(at: next.index)
         }
     }
-    func waitForInputDrain(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> Bool {
+    func waitForInputDrainBoundary(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> TimeInterval? {
+        guard timeout.isFinite, timeout >= 0 else { return nil }
         let deadline = ProcessInfo.processInfo.systemUptime + min(timeout, 0.1)
         repeat {
-            if lock.withLock({ () -> Bool in
+            let drainedAt = lock.withLock { () -> TimeInterval? in
                 drain()
-                return !connections.pending.contains { $0.host == host && $0.session == session && $0.channel.isInput }
-            }) { return true }
+                guard !connections.pending.contains(where: {
+                    $0.host == host && $0.session == session && $0.channel.isInput
+                }) else { return nil }
+                return ProcessInfo.processInfo.systemUptime
+            }
+            if let drainedAt { return drainedAt }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             Thread.sleep(forTimeInterval: 0.001)
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        return false
+        } while true
+        return nil
+    }
+    func waitForInputDrain(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> Bool {
+        waitForInputDrainBoundary(host: host, session: session, timeout: timeout) != nil
     }
     func reports(_ host: UUID) -> [(ReportID, Data)] {
         lock.withLock { accepted.filter { $0.0 == host }.map { ($0.1, $0.2) } }

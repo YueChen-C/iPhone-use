@@ -617,6 +617,48 @@ final class DeviceInputPointerTests: XCTestCase {
         XCTAssertEqual(reports.map(\.0), [.absolutePointer, .absolutePointer])
     }
 
+    func testPairingProbeFailsClosedWhenBLEBackpressureKeepsReportsQueued() {
+        var reports: [(ReportID, [UInt8])] = []
+        var captures = 0
+        let input = DeviceInput(
+            host: UUID(), session: UUID(), sleep: { _ in },
+            reportSender: { reports.append(($0, $1)) },
+            inputDrainWaiter: { _, _, _ in false })
+
+        XCTAssertThrowsError(try input.pairingProbe(
+            calibration: nil, firstPoint: CGPoint(x: 0.3, y: 0.35),
+            secondPoint: CGPoint(x: 0.7, y: 0.65), wait: 0, isReady: { true },
+            capture: { captures += 1; return [1] })) { error in
+                XCTAssertEqual(error as? DeviceInput.InputError, .pairingProbeBackpressure)
+            }
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertEqual(captures, 0, "a stale frame must not be used after local BLE backpressure")
+    }
+
+    func testPairingProbePassesTheLocalDrainBoundaryToFrameSampling() throws {
+        var boundaries: [TimeInterval] = []
+        var legacyCaptures = 0
+        var reportCount = 0
+        let input = DeviceInput(
+            host: UUID(), session: UUID(), sleep: { _ in },
+            reportSender: { _, _ in reportCount += 1 },
+            inputDrainBoundaryWaiter: { _, _, _ in 100 + Double(reportCount) })
+
+        let captures = try input.pairingProbe(
+            calibration: nil, firstPoint: CGPoint(x: 0.3, y: 0.35),
+            secondPoint: CGPoint(x: 0.7, y: 0.65), wait: 0, isReady: { true },
+            capture: { legacyCaptures += 1; return [0] },
+            captureAfter: { boundary in
+                boundaries.append(boundary)
+                return [UInt8(boundaries.count)]
+            })
+
+        XCTAssertEqual(boundaries, [101, 102])
+        XCTAssertEqual(legacyCaptures, 0, "runtime sampling must not fall back to an unbounded frame read")
+        XCTAssertEqual(captures.before, [1])
+        XCTAssertEqual(captures.after, [2])
+    }
+
     func testPairingProbeStopsBeforeSendingWhenBluetoothIsNotReady() {
         var reports: [(ReportID, [UInt8])] = []
         var captureCount = 0

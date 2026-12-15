@@ -91,11 +91,9 @@ enum ControlAPI {
                 let devices =
                     try deviceQuery.map { [try DeviceRegistry.shared.find($0)] }
                     ?? DeviceRegistry.shared.all()
-                for device in devices {
-                    DeviceRegistry.shared.automaticallyCalibrate(
-                        device, retry: true, verifyOnly: (body["verifyOnly"] as? Bool) ?? false)
-                }
-                return status()
+                let calibrationStart = DeviceRegistry.shared.startCalibration(
+                    devices: devices, retry: true, verifyOnly: (body["verifyOnly"] as? Bool) ?? false)
+                return calibrationAutoResponse(calibrationStart, status: status())
             case ("GET", "/ocr"), ("POST", "/ocr"):
                 var options: [String: Any] = request.query
                 if let raw = request.query["maxEdge"] {
@@ -214,6 +212,16 @@ enum ControlAPI {
         (body["device"] as? String) ?? (body["device_id"] as? String) ?? query["device"] ?? query["device_id"]
     }
 
+    static func calibrationAutoResponse(
+        _ calibrationStart: [[String: String]], status currentStatus: HTTPResponse
+    ) -> HTTPResponse {
+        guard let payload = try? JSONSerialization.jsonObject(with: currentStatus.body) as? [String: Any]
+        else { return currentStatus }
+        var response = payload
+        response["calibrationStart"] = calibrationStart
+        return .json(response, status: currentStatus.status)
+    }
+
     /// The viewer follows the app's language unless ?lang=zh|en pins one. Invalid
     /// values fall back to the current language rather than 404-ing the page.
     private static func viewerLanguage(_ query: [String: String]) -> AppLanguage {
@@ -283,6 +291,8 @@ enum ControlAPI {
         return .json([
             "capture": captureStatus(),
             "matched": found.mapValues(\.uuidString),
+            "matching": DeviceRegistry.shared.matchDiagnostics(
+                found: found, probeRequested: (body["probe"] as? Bool) ?? false),
             "devices": DeviceRegistry.shared.all().map(\.json),
             "unmatchedHosts": DeviceRegistry.shared.unmatchedHosts().map(\.uuidString),
         ])

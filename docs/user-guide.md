@@ -575,9 +575,9 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/home` | 返回主屏幕 |
 | POST | `/power` | 短按电源键约 80 毫秒后释放；USB 使用 Indigo，BLE 使用 Consumer；作用由 iOS 当前状态决定 |
 | POST | `/volume_up` / `/volume_down` | 短按音量加/减；USB 使用 Indigo，BLE 使用 Consumer |
-| POST | `/match` | 可选 `force`、`probe`，重新匹配屏幕与蓝牙连接 |
+| POST | `/match` | 可选 `force`、兼容字段 `probe`，重新检查屏幕与蓝牙连接；新关联必须有指针运动证明，`probe:true` 不会强制重测健康且已验证的关联 |
 | POST | `/pair` | `device`, `host`，手动指定对应关系 |
-| POST | `/calibration/auto` | 重试缺少配置的手机；省略 `device` 时处理所有连接设备；`verifyOnly:true` 只测量验证，不保存 |
+| POST | `/calibration/auto` | 重试缺少配置的手机；省略 `device` 时处理所有连接设备；`verifyOnly:true` 只测量验证，不保存。响应的 `calibrationStart` 按设备报告 `started` 或 `not_started` 及原因；运行进度仍看 `/status` |
 | POST | `/calibration/reload` | 热加载指定手机的配置 |
 
 `/tap`、`/move`、`/swipe` 支持以下坐标方式，原点均为画面左上角：
@@ -653,9 +653,9 @@ python3 scripts/calibrate-pointer.py \
 需要重新匹配时：
 
 ```sh
-# 重新匹配当前屏幕，并强制通过指针探测确认对应关系
+# 重新检查当前屏幕；任何新增关联仍必须通过指针运动证明
 curl -s http://127.0.0.1:7390/match \
-  -H 'Content-Type: application/json' -d '{"force":true,"probe":true}'
+  -H 'Content-Type: application/json' -d '{"force":true}'
 
 # 手动关联：host 取自 /status 的 unmatchedHosts
 curl -s http://127.0.0.1:7390/pair \
@@ -663,7 +663,7 @@ curl -s http://127.0.0.1:7390/pair \
   -d '{"device":"<完整设备ID>","host":"<蓝牙host UUID>"}'
 ```
 
-`force` 会重新尝试匹配当前屏幕，并非清空全部历史数据；没有找到新匹配的屏幕会保留原映射。
+`force` 会重新尝试匹配当前屏幕，并非清空全部历史数据；没有找到新匹配的屏幕会保留原映射。旧客户端传入的 `probe` 字段仍会被接受，但它本身不会强制对健康且已验证的关联重复运动探测；需要重测时使用 `force:true`。响应中的 `matching.phase` 与 `matching.reason` 会说明当前阻塞阶段；`matched` 仍只列出本次新提交的关联。
 
 ## 配置、数据与录屏
 

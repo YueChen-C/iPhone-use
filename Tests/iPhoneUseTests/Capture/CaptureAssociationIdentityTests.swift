@@ -9,6 +9,86 @@ final class CaptureContinuityTests: XCTestCase {
     private let a = CaptureScreenMapping.USBRoute(entryID: 1, sourceInstance: UUID(), run: 0)
     private let b = CaptureScreenMapping.USBRoute(entryID: 2, sourceInstance: UUID(), run: 0)
 
+    func testLateSingleDevicePinCanBeRefreshedWithoutReplacingCaptureSource() {
+        XCTAssertTrue(CaptureDiscoveryPinResolver.needsPinRefresh(
+            sourceExists: false, hasPin: false, singleDeviceAvailable: false))
+        XCTAssertTrue(CaptureDiscoveryPinResolver.needsPinRefresh(
+            sourceExists: true, hasPin: false, singleDeviceAvailable: true))
+        XCTAssertFalse(CaptureDiscoveryPinResolver.needsPinRefresh(
+            sourceExists: true, hasPin: false, singleDeviceAvailable: false))
+        XCTAssertFalse(CaptureDiscoveryPinResolver.needsPinRefresh(
+            sourceExists: true, hasPin: true, singleDeviceAvailable: true))
+    }
+
+    func testLateSingleDevicePinCannotPromoteAnExistingCaptureSource() {
+        XCTAssertTrue(CaptureSingleDeviceAdmission.canAssume(
+            requiresDisplayVerification: false, discoveredDeviceCount: 1,
+            sourceWasPinnedToCurrentDevice: true))
+        XCTAssertFalse(CaptureSingleDeviceAdmission.canAssume(
+            requiresDisplayVerification: false, discoveredDeviceCount: 1,
+            sourceWasPinnedToCurrentDevice: false))
+        XCTAssertFalse(CaptureSingleDeviceAdmission.canAssume(
+            requiresDisplayVerification: true, discoveredDeviceCount: 1,
+            sourceWasPinnedToCurrentDevice: true))
+        XCTAssertFalse(CaptureSingleDeviceAdmission.canAssume(
+            requiresDisplayVerification: false, discoveredDeviceCount: 2,
+            sourceWasPinnedToCurrentDevice: true))
+    }
+
+    func testOpaqueCaptureCanUseItsImmutablePinForSingleDeviceAdmission() {
+        let pin = USBValeriaConfigurator.PinnedUSBDevice(
+            registryEntryID: 41, serial: "00008030-00001234ABCDEF00")
+        let topology: USBValeriaConfigurator.IOSUSBTopologyObservation = .observed(.init(
+            attachedEntryIDs: [41], singleDevice: pin))
+
+        XCTAssertEqual(CaptureScreenMapping.currentSingleDevicePin(sourcePin: pin, topology: topology), pin)
+        XCTAssertTrue(CaptureSingleDeviceAdmission.canAssume(
+            requiresDisplayVerification: false, discoveredDeviceCount: 1,
+            sourceWasPinnedToCurrentDevice: CaptureScreenMapping.currentSingleDevicePin(
+                sourcePin: pin, topology: topology) != nil))
+
+        let replacement = USBValeriaConfigurator.PinnedUSBDevice(
+            registryEntryID: 42, serial: pin.serial)
+        let replacedTopology: USBValeriaConfigurator.IOSUSBTopologyObservation = .observed(.init(
+            attachedEntryIDs: [42], singleDevice: replacement))
+        XCTAssertNil(CaptureScreenMapping.currentSingleDevicePin(sourcePin: pin, topology: replacedTopology))
+        XCTAssertNil(CaptureScreenMapping.currentSingleDevicePin(sourcePin: nil, topology: topology))
+        XCTAssertNil(CaptureScreenMapping.currentSingleDevicePin(
+            sourcePin: pin, topology: .unavailable))
+        XCTAssertFalse(CaptureSingleDeviceAdmission.canAssume(
+            requiresDisplayVerification: false, discoveredDeviceCount: 1,
+            sourceWasPinnedToCurrentDevice: false))
+    }
+
+    func testOpaqueCandidateDoesNotDependOnAFalseSerialAliasButNeedsUniqueCurrentUSBTopology() {
+        let captureID = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+        let pin = USBValeriaConfigurator.PinnedUSBDevice(
+            registryEntryID: 41, serial: "00008030-00001234ABCDEF00")
+        let single: USBValeriaConfigurator.IOSUSBTopologyObservation = .observed(.init(
+            attachedEntryIDs: [41], singleDevice: pin))
+        XCTAssertEqual(CaptureScreenMapping.opaqueSingleDeviceCandidate(
+            sourceID: captureID, sourceCount: 1, sourceConnected: true, hasFrame: true,
+            knownUDID: nil, topology: single), "00008030-00001234ABCDEF00")
+        XCTAssertNil(CaptureScreenMapping.opaqueSingleDeviceCandidate(
+            sourceID: captureID, sourceCount: 2, sourceConnected: true, hasFrame: true,
+            knownUDID: nil, topology: single))
+        XCTAssertNil(CaptureScreenMapping.opaqueSingleDeviceCandidate(
+            sourceID: captureID, sourceCount: 1, sourceConnected: false, hasFrame: true,
+            knownUDID: nil, topology: single))
+        XCTAssertNil(CaptureScreenMapping.opaqueSingleDeviceCandidate(
+            sourceID: captureID, sourceCount: 1, sourceConnected: true, hasFrame: false,
+            knownUDID: nil, topology: single))
+        XCTAssertNil(CaptureScreenMapping.opaqueSingleDeviceCandidate(
+            sourceID: captureID, sourceCount: 1, sourceConnected: true, hasFrame: true,
+            knownUDID: "00008030-00001234ABCDEF00", topology: single))
+        let multiple: USBValeriaConfigurator.IOSUSBTopologyObservation = .observed(.init(
+            attachedEntryIDs: [41, 42], singleDevice: nil,
+            devices: [pin, .init(registryEntryID: 42, serial: "00008030-0000111122223333")]))
+        XCTAssertNil(CaptureScreenMapping.opaqueSingleDeviceCandidate(
+            sourceID: captureID, sourceCount: 1, sourceConnected: true, hasFrame: true,
+            knownUDID: nil, topology: multiple))
+    }
+
     func testRepeatedPeerReattachKeepsProvenSameSizeRoute() {
         let sizes = ["A": twelve, "B": twelve]
         let proven = ["A": a, "B": b]

@@ -20,19 +20,65 @@ extension RelativePointerCalibration {
     /// One authoritative measured curve per physical phone, independent of the
     /// Bluetooth identity assigned by a later pairing. Hex encodes the UDID
     /// and prevents path separators from becoming directory components.
-    static func screenFileURL(screenID: String, directory: URL) -> URL {
+    private static func rawScreenFileURL(screenID: String, directory: URL) -> URL {
         let name = screenID.utf8.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent("by-screen", isDirectory: true)
             .appendingPathComponent(name + ".json")
     }
 
-    private static func screenTemplate(screenID: String, directory: URL) -> Self? {
-        guard isDeviceUDID(screenID),
-            let data = try? Data(contentsOf: screenFileURL(screenID: screenID, directory: directory)),
-            let value = try? JSONDecoder().decode(Self.self, from: data),
-            value.screenID == screenID, (try? value.validate()) != nil
+    static func screenFileURL(screenID: String, directory: URL) -> URL {
+        rawScreenFileURL(screenID: canonicalScreenID(screenID) ?? screenID, directory: directory)
+    }
+
+    private static func screenTemplateAliases(screenID: String, directory: URL) -> [URL] {
+        guard let canonical = canonicalScreenID(screenID) else { return [] }
+        var identities = [canonical, canonical.lowercased()]
+        if canonical.count == 25, canonical[canonical.index(canonical.startIndex, offsetBy: 8)] == "-" {
+            let compact = canonical.replacingOccurrences(of: "-", with: "")
+            identities += [compact, compact.lowercased()]
+        }
+        return Set(identities.map { rawScreenFileURL(screenID: $0, directory: directory) })
+            .sorted { $0.path < $1.path }
+    }
+
+    private static func normalized(_ profile: Self) -> Self? {
+        guard let screenID = canonicalScreenID(profile.screenID),
+            (try? profile.validate()) != nil
         else { return nil }
-        return value
+        return Self(
+            host: profile.host, screenWidth: profile.screenWidth, screenHeight: profile.screenHeight,
+            reportInterval: profile.reportInterval, distances: profile.distances,
+            screenID: screenID, vectorModel: profile.vectorModel)
+    }
+
+    private static func screenTemplate(screenID: String, directory: URL) -> Self? {
+        guard let canonical = canonicalScreenID(screenID) else { return nil }
+        let aliases = screenTemplateAliases(screenID: canonical, directory: directory)
+        let existing = aliases.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existing.isEmpty else { return nil }
+        let canonicalURL = screenFileURL(screenID: canonical, directory: directory)
+        if FileManager.default.fileExists(atPath: canonicalURL.path) {
+            // A canonical template is authoritative. If it is damaged, do not
+            // silently fall back to an older alias or host copy.
+            guard let data = try? Data(contentsOf: canonicalURL),
+                let value = try? JSONDecoder().decode(Self.self, from: data),
+                let normalized = normalized(value), normalized.screenID == canonical
+            else { return nil }
+            return normalized
+        }
+        // Old filenames preserved the original lower/compact spelling. Read
+        // every known alias and refuse an ambiguous or damaged history.
+        let matches = existing.compactMap { url -> Self? in
+            guard let data = try? Data(contentsOf: url),
+                let value = try? JSONDecoder().decode(Self.self, from: data),
+                let normalized = normalized(value), normalized.screenID == canonical
+            else { return nil }
+            return normalized
+        }
+        guard matches.count == existing.count, let first = matches.first,
+            matches.dropFirst().allSatisfy({ $0 == first })
+        else { return nil }
+        return first
     }
 
     private static var directoryURL: URL {
@@ -47,9 +93,13 @@ extension RelativePointerCalibration {
 
     static func storageSnapshot(host: UUID, screenID: String, directory: URL? = nil) throws -> StorageSnapshot {
         let root = directory ?? directoryURL
-        let template = screenFileURL(screenID: screenID, directory: root)
+        guard let canonical = canonicalScreenID(screenID) else {
+            throw DeviceError("missing or malformed calibration iPhone UDID")
+        }
+        let template = screenFileURL(screenID: canonical, directory: root)
         let destination = fileURL(host: host, directory: root)
-        var urls = [template, destination]
+        var urls = screenTemplateAliases(screenID: canonical, directory: root) + [destination]
+        if !urls.contains(template) { urls.insert(template, at: 0) }
         if !FileManager.default.fileExists(atPath: template.path),
             FileManager.default.fileExists(atPath: root.path)
         {
@@ -62,7 +112,7 @@ extension RelativePointerCalibration {
                     let owner = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
                     let profile = hostProfile(host: owner, directory: root)
                 else { return false }
-                return profile.screenID == screenID && url != destination
+                return canonicalScreenID(profile.screenID) == canonical && url != destination
             }.sorted { $0.path < $1.path }
         }
         return StorageSnapshot(
@@ -76,8 +126,9 @@ extension RelativePointerCalibration {
     /// Called only after native motion and target verification. Preserve both
     /// previous files if either write fails; failed measurement never calls this.
     func saveVerified(directory: URL? = nil, ifUnchanged expected: StorageSnapshot? = nil) throws {
-        try validate()
-        guard let screenID, Self.isDeviceUDID(screenID) else { throw DeviceError("missing calibration iPhone UDID") }
+        guard let canonicalProfile = Self.normalized(self),
+            let screenID = canonicalProfile.screenID
+        else { throw DeviceError("missing or malformed calibration iPhone UDID") }
         let root = directory ?? Self.directoryURL
         if let expected, try Self.storageSnapshot(host: host, screenID: screenID, directory: root) != expected {
             throw DeviceError("pointer calibration files changed during measurement; existing files preserved")
@@ -87,7 +138,7 @@ extension RelativePointerCalibration {
             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             return try Data(contentsOf: url)
         }
-        let data = try JSONEncoder().encode(self)
+        let data = try JSONEncoder().encode(canonicalProfile)
         var completed: [Int] = []
         do {
             for (index, url) in urls.enumerated() {
@@ -113,15 +164,24 @@ extension RelativePointerCalibration {
             .appendingPathComponent(screenFileURL(screenID: screenID, directory: directory).lastPathComponent)
     }
 
+    private static func requirementAliases(screenID: String, directory: URL) -> [URL] {
+        let requiredDirectory = directory.appendingPathComponent("required", isDirectory: true)
+        return screenTemplateAliases(screenID: screenID, directory: directory).map {
+            requiredDirectory.appendingPathComponent($0.lastPathComponent)
+        }
+    }
+
     /// A successful relative probe after failed absolute positioning establishes
     /// a movement mode, not a calibrated gain. Persist that distinction across
     /// restarts so a missing profile cannot silently re-enable absolute input.
     static func markRequired(screenID: String, directory: URL? = nil) throws {
-        guard !screenID.isEmpty else { throw DeviceError("missing calibration screen identity") }
-        let url = requirementURL(screenID: screenID, directory: directory ?? directoryURL)
+        guard let canonical = canonicalScreenID(screenID) else {
+            throw DeviceError("missing or malformed calibration screen identity")
+        }
+        let url = requirementURL(screenID: canonical, directory: directory ?? directoryURL)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: [
-            "schemaVersion": 1, "screenID": screenID, "reason": "absolute-probe-failed-relative-probe-verified",
+            "schemaVersion": 1, "screenID": canonical, "reason": "absolute-probe-failed-relative-probe-verified",
         ])
         try data.write(to: url, options: .atomic)
     }
@@ -129,9 +189,25 @@ extension RelativePointerCalibration {
     /// Only a new absolute landing proof may undo an earlier failed probe.
     /// Measured or damaged profile files remain intact and keep their own gate.
     static func clearRequirementAfterAbsoluteProof(screenID: String, directory: URL? = nil) throws {
-        guard !screenID.isEmpty else { throw DeviceError("missing calibration screen identity") }
-        let url = requirementURL(screenID: screenID, directory: directory ?? directoryURL)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        guard let canonical = canonicalScreenID(screenID) else {
+            throw DeviceError("missing or malformed calibration screen identity")
+        }
+        let root = directory ?? directoryURL
+        let requiredDirectory = root.appendingPathComponent("required", isDirectory: true)
+        var markers = Set(requirementAliases(screenID: canonical, directory: root))
+        if let urls = try? FileManager.default.contentsOfDirectory(
+            at: requiredDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        {
+            markers.formUnion(urls.filter { url in
+                guard let data = try? Data(contentsOf: url),
+                    let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                else { return false }
+                return canonicalScreenID(value["screenID"] as? String) == canonical
+            })
+        }
+        for marker in markers where FileManager.default.fileExists(atPath: marker.path) {
+            try FileManager.default.removeItem(at: marker)
+        }
     }
 
     static func load(host: UUID, screenSize: CGSize?, screenID: String? = nil) -> Self? {
@@ -157,7 +233,7 @@ extension RelativePointerCalibration {
             let profile = try? JSONDecoder().decode(Self.self, from: data),
             profile.host == host, (try? profile.validate()) != nil
         else { return nil }
-        return profile
+        return normalized(profile)
     }
 
     /// A broken profile still opts its phone into calibrated control. Do not
@@ -168,26 +244,30 @@ extension RelativePointerCalibration {
 
     static func requiresCalibration(host: UUID, screenID: String?, directory: URL) -> Bool {
         if FileManager.default.fileExists(atPath: fileURL(host: host, directory: directory).path) { return true }
-        if let screenID, !screenID.isEmpty,
-            FileManager.default.fileExists(atPath: requirementURL(screenID: screenID, directory: directory).path)
+        if let screenID, let canonical = canonicalScreenID(screenID),
+            requirementAliases(screenID: canonical, directory: directory)
+                .contains(where: { FileManager.default.fileExists(atPath: $0.path) })
         {
             return true
         }
-        if let screenID, !screenID.isEmpty,
-            FileManager.default.fileExists(atPath: screenFileURL(screenID: screenID, directory: directory).path)
+        if let screenID, screenTemplateAliases(screenID: screenID, directory: directory)
+            .contains(where: { FileManager.default.fileExists(atPath: $0.path) })
         {
             return true
         }
-        guard let screenID, !screenID.isEmpty,
-            let urls = try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-        else { return false }
-        return urls.contains { url in
-            guard url.pathExtension.lowercased() == "json",
-                let data = try? Data(contentsOf: url),
-                let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let canonical = canonicalScreenID(screenID) else { return false }
+        let roots = [directory, directory.appendingPathComponent("required", isDirectory: true)]
+        return roots.contains { root in
+            guard let urls = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             else { return false }
-            return value["screenID"] as? String == screenID
+            return urls.contains { url in
+                guard url.pathExtension.lowercased() == "json",
+                    let data = try? Data(contentsOf: url),
+                    let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                else { return false }
+                return canonicalScreenID(value["screenID"] as? String) == canonical
+            }
         }
     }
 
@@ -195,10 +275,10 @@ extension RelativePointerCalibration {
     /// a saved pairing points at a different USB screen. Resolution is not used
     /// to infer identity, and legacy or malformed profiles do not trigger repair.
     static func isBoundToDifferentScreen(host: UUID, screenID: String, directory: URL? = nil) -> Bool {
-        guard !screenID.isEmpty,
+        guard let canonical = canonicalScreenID(screenID),
             let storedScreenID = storedScreenID(host: host, directory: directory ?? directoryURL)
         else { return false }
-        return storedScreenID != screenID
+        return storedScreenID != canonical
     }
 
     /// The screen identity from a fully validated profile, when present.
@@ -209,10 +289,10 @@ extension RelativePointerCalibration {
     }
 
     static func isBoundToScreen(host: UUID, screenID: String, directory: URL? = nil) -> Bool {
-        guard !screenID.isEmpty,
+        guard let canonical = canonicalScreenID(screenID),
             let storedScreenID = storedScreenID(host: host, directory: directory ?? directoryURL)
         else { return false }
-        return storedScreenID == screenID
+        return storedScreenID == canonical
     }
 
     /// Matching may use a curve only for the physical screen being probed.
@@ -243,10 +323,9 @@ extension RelativePointerCalibration {
         guard let data = try? Data(contentsOf: url),
             let profile = try? JSONDecoder().decode(Self.self, from: data),
             profile.host == host,
-            let screenID = profile.screenID, isDeviceUDID(screenID),
-            (try? profile.validate()) != nil
+            let normalized = normalized(profile)
         else { return nil }
-        return screenID
+        return normalized.screenID
     }
 
     /// Re-pairing can change CBCentral's identifier. Screen dimensions alone
@@ -256,12 +335,15 @@ extension RelativePointerCalibration {
     }
 
     static func loadMatchingScreen(host: UUID, screenSize: CGSize?, screenID: String? = nil, directory: URL) -> Self? {
-        guard let screenID, isDeviceUDID(screenID) else { return nil }
-        let templateURL = screenFileURL(screenID: screenID, directory: directory)
+        guard let canonical = canonicalScreenID(screenID) else { return nil }
+        let templateURL = screenFileURL(screenID: canonical, directory: directory)
         if FileManager.default.fileExists(atPath: templateURL.path) {
             // A damaged or misidentified authoritative template must not expose
             // an older host copy as if it were the current measured curve.
-            return screenTemplate(screenID: screenID, directory: directory)?.routed(to: host)
+            return screenTemplate(screenID: canonical, directory: directory)?.routed(to: host, screenID: screenID)
+        }
+        if let legacyTemplate = screenTemplate(screenID: canonical, directory: directory) {
+            return legacyTemplate.routed(to: host, screenID: screenID)
         }
         guard
             let urls = try? FileManager.default.contentsOfDirectory(
@@ -270,7 +352,7 @@ extension RelativePointerCalibration {
         let candidates = urls.compactMap { url -> Self? in
             guard url.pathExtension.lowercased() == "json",
                 let owner = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
-                let profile = hostProfile(host: owner, directory: directory), profile.screenID == screenID
+                let profile = hostProfile(host: owner, directory: directory), profile.screenID == canonical
             else { return nil }
             return profile
         }
@@ -279,14 +361,16 @@ extension RelativePointerCalibration {
         guard let first = candidates.first,
             candidates.allSatisfy({ $0.routed(to: host) == first.routed(to: host) })
         else { return nil }
-        return first.routed(to: host)
+        return first.routed(to: host, screenID: screenID)
     }
 
     /// Only the transport destination may change. There is deliberately no
     /// operation that changes a measured profile's physical screen identity.
-    private func routed(to host: UUID) -> Self {
+    private func routed(to host: UUID, screenID requestedScreenID: String? = nil) -> Self {
         Self(
             host: host, screenWidth: screenWidth, screenHeight: screenHeight,
-            reportInterval: reportInterval, distances: distances, screenID: screenID, vectorModel: vectorModel)
+            reportInterval: reportInterval, distances: distances,
+            screenID: requestedScreenID ?? Self.canonicalScreenID(screenID) ?? screenID,
+            vectorModel: vectorModel)
     }
 }
