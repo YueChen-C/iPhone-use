@@ -1109,4 +1109,19 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertFalse(control.isEnabled)
     }
 
+    func testRefreshGateReplaysDeferredPresentationChangeAfterUpdate() {
+        var gate = WorkbenchRefreshGate()
+        XCTAssertTrue(gate.notePresentationChanged())
+        XCTAssertTrue(gate.beginUpdate())
+        // Re-entrant presentation change (e.g., embedded PhoneControlView.start() inside render())
+        // must be deferred until the outer update finishes, never dropped.
+        XCTAssertFalse(gate.notePresentationChanged())
+        XCTAssertFalse(gate.beginUpdate())
+        XCTAssertTrue(gate.endUpdate())
+        // Follow-up flag is cleared after consumption; subsequent idle update needs no extra pass.
+        XCTAssertTrue(gate.beginUpdate())
+        XCTAssertFalse(gate.endUpdate())
+        XCTAssertTrue(gate.notePresentationChanged())
+    }
+
 }
