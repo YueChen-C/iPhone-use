@@ -609,10 +609,14 @@ final class DeviceRegistry {
 
     /// Choose the coordinate mode from observed landings on the exact capture
     /// selected when the button was pressed, not the iOS version or saved curve.
-    func recalibrate(_ device: Device, completion: @escaping (Result<PointerRecalibrationResult, Error>) -> Void) {
-        withManualBluetoothAssociation(for: device) { result, route in
+    func recalibrate(
+        _ device: Device, onPhaseChange: @escaping (PointerRecalibrationPhase) -> Void,
+        completion: @escaping (Result<PointerRecalibrationResult, Error>) -> Void
+    ) {
+        withManualBluetoothAssociation(for: device, onPhaseChange: onPhaseChange) { result, route in
             do {
                 let current = try result.get()
+                onPhaseChange(.checkingPointer)
                 if case .rejected(let reason) = self.startPointerCalibration(
                     current, retry: true, mode: .recalibrate, expectedRoute: route, completion: completion)
                 {
@@ -637,10 +641,11 @@ final class DeviceRegistry {
     }
 
     private func withManualBluetoothAssociation(
-        for device: Device, completion: @escaping (Result<Device, Error>, UUID) -> Void
+        for device: Device, onPhaseChange: ((PointerRecalibrationPhase) -> Void)? = nil,
+        completion: @escaping (Result<Device, Error>, UUID) -> Void
     ) {
         let route = USBInputController.shared.generation(device.id)
-        let run = device.screen.captureRun
+        let target = device.screen.recalibrationTarget
         guard USBInputController.shared.permitsBLE(device.id, generation: route),
             device.lockState != .suspected, device.lockState != .paused
         else {
@@ -648,10 +653,14 @@ final class DeviceRegistry {
             return
         }
         let expectedSession = device.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) }
-        ScreenCaptureManager.shared.recheckSingleDeviceProfile(for: device.screen, run: run) {
+        ScreenCaptureManager.shared.recheckSingleDeviceProfile(for: device.screen, run: target.run, onScheduled: {
+            onPhaseChange?(.verifyingIdentity)
+        }) {
             self.matchQueue.async {
                 completion(Result {
-                    try self.ensureBluetoothAssociation(for: device, route: route, run: run, expectedSession: expectedSession)
+                    try self.ensureBluetoothAssociation(
+                        for: device, route: route, target: target, expectedSession: expectedSession,
+                        onMatching: { onPhaseChange?(.matchingBluetooth) })
                 }, route)
             }
         }
@@ -659,16 +668,13 @@ final class DeviceRegistry {
 
     /// A manual recovery works even if the automatic retry budget has run
     /// out. It does not reset that budget or force a rematch on other phones.
-    private func ensureBluetoothAssociation(for device: Device, route: UUID, run: UInt64, expectedSession: UUID?) throws -> Device {
+    private func ensureBluetoothAssociation(
+        for device: Device, route: UUID, target: PointerRecalibrationTarget, expectedSession: UUID?, onMatching: () -> Void
+    ) throws -> Device {
         dispatchPrecondition(condition: .onQueue(matchQueue))
         let manager = ScreenCaptureManager.shared
         let devices = all()
-        // Publishing a profile can replace the screen object within the same run.
-        guard let current = devices.first(where: {
-            $0.id == device.id && $0.screen.sourceInstanceID == device.screen.sourceInstanceID
-                && $0.screen.captureRun == run && $0.screen.associationIdentity == device.screen.associationIdentity
-                && $0.screen.expectedSize == device.screen.expectedSize
-        }),
+        guard let current = devices.first(where: { $0.screen.recalibrationTarget == target }),
             USBInputController.shared.permitsBLE(current.id, generation: route),
             current.lockState != .suspected, current.lockState != .paused,
             manager.permitsPointerAssociation(for: current.screen), current.screen.size != nil,
@@ -689,6 +695,7 @@ final class DeviceRegistry {
             !HIDPeripheral.shared.subscribedPointerReports(for: host, session: session).isEmpty
         else { throw BluetoothMatchRetryError.unavailable }
 
+        onMatching()
         beginProbeRound()
         defer { probeActivities = nil }
         log("manual Bluetooth matching started for \(current.screen.name)")

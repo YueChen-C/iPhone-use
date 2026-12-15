@@ -580,6 +580,8 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/calibration/auto` | 重试缺少配置的手机。省略 `device` 时检查所有连接设备。`verifyOnly:true` 只测量验证，不保存。响应的 `calibrationStart` 按设备报告 `started`、`already_absolute`、`reused` 或带原因的 `not_started`，运行进度见 `/status` |
 | POST | `/calibration/reload` | 热加载指定手机的配置 |
 
+`POST /match` 返回的 `matching.reason` 随应用语言变化，供用户阅读。脚本和 Agent 用 `matching.phase` 判断匹配结果，按需读取 `matching.probeStage` 定位探针阶段。
+
 `/tap`、`/move`、`/swipe` 支持以下坐标方式，原点均为画面左上角：
 
 - 默认使用原始屏幕像素坐标。
@@ -613,7 +615,9 @@ curl -s -X POST http://127.0.0.1:7390/home \
 
 自动测量状态可在 `/status` 的 `pointer.automaticCalibration` 查看。窗口鼠标、键盘或 API 的实际输入会中止后台探测或测量，优先处理用户操作；尚无有效曲线时，精确坐标操作仍会提示尚未就绪。背景动画、指针隐藏或变形、屏幕边缘裁切等可能使测量失败；失败不会保存新配置，也不会在同一会话中无限重测。保持画面静止后，可统一重试：`curl -s -X POST http://127.0.0.1:7390/calibration/auto -d '{}'`。已有配置不会被自动替换。
 
-若蓝牙坐标接口返回 `physical_identity_unresolved`，可在 `/status` 的 `capture.screens[].profileIdentityResolved` 检查身份是否已解析。解锁 iPhone、确认已信任此 Mac，然后只连接这一台手机，在工作台点「重新校验」。如果采集 ID 是 UUID 且已有历史绑定，按钮会先复验当前 USB 画面身份，确认后再校验指针。也可通过 `POST /match` 请求身份复验。
+若蓝牙坐标接口返回 `physical_identity_unresolved`，解锁 iPhone、确认已信任此 Mac，然后只连接这一台手机。如果采集 ID 是 UUID 且已有历史绑定，工作台「重新校验」会显示「正在复验 USB 身份…」，随后按需显示蓝牙匹配和指针校验状态。身份复验可能需要几秒。
+
+`POST /calibration/auto` 立即返回校准受理结果。物理身份未确认时，先发一次 `POST /match`（请求体 `{}`），再轮询 `GET /status`。`/match` 的响应可能早于身份复验完成。等目标设备的 `capture.screens[].profileIdentityResolved` 为 `true`，且设备已匹配蓝牙，再调用 `POST /calibration/auto`，传入 `{"device":"<完整设备ID>"}`。等待超时后，检查 USB 信任状态和画面是否可用。
 
 网页脚本可用于额外诊断、验证候选模板或重新测量已有曲线。运行 `python3 scripts/calibrate-pointer.py --auto --device '<完整设备ID>'`，只有检查不通过才重新测量。脚本要求采集 ID 本身是 USB UDID。采集 ID 为 UUID 时，可在工作台用「重新校验」。公共换算公式和稳定模板见[跨设备指针模型](pointer-model.md)。
 

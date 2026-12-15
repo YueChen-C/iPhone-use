@@ -4,6 +4,31 @@ import XCTest
 @testable import iPhoneUse
 
 final class WorkbenchStateTests: XCTestCase {
+    func testPointerCheckTracksTheCaptureRunAcrossProfilePublication() {
+        let source = UUID(), association = UUID()
+        func target(id: String = "phone", instance: UUID = source, run: UInt64 = 1,
+            binding: UUID = association, size: CGSize? = nil) -> PointerRecalibrationTarget
+        {
+            .init(screenID: id, source: instance, run: run, association: binding, expectedSize: size)
+        }
+        let selected = target()
+        XCTAssertEqual(selected, target(), "Publishing a profile on the same run preserves the check")
+        XCTAssertNotEqual(selected, target(id: "peer"))
+        XCTAssertNotEqual(selected, target(instance: UUID()))
+        XCTAssertNotEqual(selected, target(run: 2))
+        XCTAssertNotEqual(selected, target(binding: UUID()))
+        XCTAssertNotEqual(selected, target(size: CGSize(width: 750, height: 1334)))
+    }
+
+    func testPointerCheckPhasesUseDistinctLocalizedMessages() {
+        let phases: [PointerRecalibrationPhase] = [.verifyingIdentity, .matchingBluetooth, .checkingPointer]
+        for table in [StringsWorkbench.zh, StringsWorkbench.en] {
+            let labels = phases.map { $0.message(table) }
+            XCTAssertEqual(labels, [table.verifyingCalibrationIdentity, table.bluetoothMatching, table.recalibrating])
+            XCTAssertEqual(Set(labels).count, phases.count)
+        }
+    }
+
     func testPointerRecheckFollowsSelectedBluetoothDeviceAndDoesNotDependOnIOSMetadata() {
         var state = WorkbenchState()
         var old = device("old")

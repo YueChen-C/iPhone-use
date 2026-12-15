@@ -31,6 +31,35 @@ enum PointerRecalibrationResult {
     case absolute, relative
 }
 
+/// Publishing a verified profile can replace the screen wrapper without
+/// changing the capture selected by the user. Snapshot the run at button press.
+struct PointerRecalibrationTarget: Equatable {
+    let screenID: String
+    let source: UUID
+    let run: UInt64
+    let association: UUID
+    let expectedSize: CGSize?
+}
+
+extension ScreenCaptureSession {
+    var recalibrationTarget: PointerRecalibrationTarget {
+        .init(screenID: id, source: sourceInstanceID, run: captureRun,
+            association: associationIdentity, expectedSize: expectedSize)
+    }
+}
+
+enum PointerRecalibrationPhase {
+    case verifyingIdentity, matchingBluetooth, checkingPointer
+
+    func message(_ strings: StringsWorkbench) -> String {
+        switch self {
+        case .verifyingIdentity: strings.verifyingCalibrationIdentity
+        case .matchingBluetooth: strings.bluetoothMatching
+        case .checkingPointer: strings.recalibrating
+        }
+    }
+}
+
 enum PointerCalibrationAdmission {
     case started, alreadyAbsolute, reused, rejected(String)
 

@@ -571,7 +571,9 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
 
     /// Manual pointer actions wait for the targeted check before using a profile.
     /// Keep screenshot work on the identity queue and recheck after joining it.
-    func recheckSingleDeviceProfile(for screen: ScreenCaptureSession, run: UInt64, completion: @escaping () -> Void) {
+    func recheckSingleDeviceProfile(
+        for screen: ScreenCaptureSession, run: UInt64, onScheduled: () -> Void, completion: @escaping () -> Void
+    ) {
         func pendingCheck() -> (UInt64, [String: ScreenCaptureSource])? {
             lock.withLock {
                 guard !isStopped, verificationState == .singleDevice,
@@ -585,6 +587,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             completion()
             return
         }
+        onScheduled()
         identityQueue.async {
             if let (generation, sources) = pendingCheck() {
                 self.verifyIdentity(generation: generation, sources: sources, recoveryAttempt: 0, expectedSingleDeviceRun: run)
