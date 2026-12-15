@@ -879,6 +879,19 @@ final class DeviceInputPointerTests: XCTestCase {
         XCTAssertTrue(reports.isEmpty)
     }
 
+    func testUnresolvedPhysicalIdentityExplainsWhyCoordinateReportsAreBlocked() {
+        var reports: [ReportID] = []
+        let input = DeviceInput(host: UUID(), session: UUID(), physicalIdentityUnresolved: true,
+            sleep: { _ in }, reportSender: { id, _ in reports.append(id) }, reportReadiness: { _, _, _ in true })
+        XCTAssertFalse(input.isPointerReady)
+        XCTAssertTrue(input.needsCalibration)
+        XCTAssertEqual(input.pointerStatus["physicalIdentityUnresolved"] as? Bool, true)
+        XCTAssertThrowsError(try input.move(x: 0.5, y: 0.5)) { error in
+            XCTAssertEqual(error as? DeviceInput.InputError, .physicalIdentityUnresolved)
+        }
+        XCTAssertTrue(reports.isEmpty)
+    }
+
     func testCoordinateTapAfterWindowMovementUsesRequestedPixels() throws {
         var reports: [(ReportID, [UInt8])] = []
         let input = DeviceInput(host: UUID(), session: UUID(), reportSender: { reports.append(($0, $1)) })

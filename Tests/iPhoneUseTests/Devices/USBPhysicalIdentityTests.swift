@@ -83,6 +83,33 @@ final class USBPhysicalIdentityTests: XCTestCase {
         XCTAssertNil(resolver.presentationUDID(for: opaque))
     }
 
+    func testBackgroundResolutionSkipsUnknownBindingsAndBacksOffAfterAnEnumerationFailure() {
+        let queue = DispatchQueue(label: "usb-physical-identity-tests")
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let devices = DeviceList(.failure(USBPhysicalIdentity.Failure.listing("unavailable")))
+        let resolver = USBPhysicalIdentity(loadAttachedUDIDs: devices.load,
+            store: MemoryStore([opaque: udid]), now: { clock }, queue: queue)
+
+        XCTAssertNil(resolver.presentationUDID(for: UUID().uuidString))
+        queue.sync {}
+        XCTAssertEqual(devices.calls, 0, "Enumeration alone cannot bind a capture UUID")
+
+        XCTAssertNil(resolver.presentationUDID(for: opaque))
+        queue.sync {}
+        XCTAssertEqual(devices.calls, 1)
+        clock.addTimeInterval(2)
+        XCTAssertNil(resolver.presentationUDID(for: opaque))
+        queue.sync {}
+        XCTAssertEqual(devices.calls, 1, "The two-second match tick must not repeat a failed listing")
+
+        resolver.invalidate()
+        devices.result = .success([udid])
+        XCTAssertNil(resolver.presentationUDID(for: opaque))
+        queue.sync {}
+        XCTAssertEqual(devices.calls, 2, "A USB topology change allows an immediate background refresh")
+        XCTAssertEqual(resolver.presentationUDID(for: opaque), udid)
+    }
+
     func testMultipleAttachedDevicesStayUnresolvedAndAreNeverGuessed() throws {
         let devices = DeviceList(.success([udid, secondUDID]))
         let store = MemoryStore()

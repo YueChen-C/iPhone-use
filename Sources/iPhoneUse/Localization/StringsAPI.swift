@@ -40,8 +40,10 @@ struct StringsAPI: LocalizedTable {
     let unknownKey: (String) -> String
     let pointerBusy: String
     let calibrationMismatch: String
+    let physicalIdentityUnresolved: String
     let invalidSwipePrefix: (String) -> String
     let pairingProbeUnavailable: String
+    let pairingProbeBackpressure: String
     let swipeReasonPoints: String
     let swipeReasonDuration: String
     let swipeReasonReportCount: String
@@ -79,8 +81,10 @@ struct StringsAPI: LocalizedTable {
         unknownKey: { "未知按键 \($0)" },
         pointerBusy: "鼠标拖动进行中：请先松开窗口中的鼠标再执行坐标手势",
         calibrationMismatch: "指针校准缺失、无效或与当前屏幕不匹配；请先重新校准再进行坐标控制",
+        physicalIdentityUnresolved: "USB 设备身份尚未确认。请解锁 iPhone、确认已信任此 Mac，并在单独连接该手机后重试匹配。",
         invalidSwipePrefix: { "无效的滑动：\($0)" },
         pairingProbeUnavailable: "蓝牙指针探测不可用",
+        pairingProbeBackpressure: "蓝牙指针报告在发送队列中超时",
         swipeReasonPoints: "points 必须包含至少两个 0...1 内的有限坐标",
         swipeReasonDuration: "duration 必须是有限的正数",
         swipeReasonReportCount: "duration 与上报间隔产生了无效的上报次数")
@@ -121,8 +125,11 @@ struct StringsAPI: LocalizedTable {
         pointerBusy: "mouse drag in progress: release the window mouse before a coordinate gesture",
         calibrationMismatch:
             "pointer calibration is missing, invalid, or does not match the current screen; recalibrate before coordinate control",
+        physicalIdentityUnresolved:
+            "The USB device identity is unconfirmed. Unlock the iPhone, make sure it trusts this Mac, and retry matching with only this phone connected.",
         invalidSwipePrefix: { "invalid swipe: \($0)" },
         pairingProbeUnavailable: "Bluetooth pointer probe is unavailable",
+        pairingProbeBackpressure: "Bluetooth pointer reports remained queued under backpressure",
         swipeReasonPoints: "points must contain at least two finite coordinates in 0...1",
         swipeReasonDuration: "duration must be a finite positive number",
         swipeReasonReportCount: "duration and report interval produce an invalid report count")

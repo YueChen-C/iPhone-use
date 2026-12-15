@@ -577,7 +577,7 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/volume_up` / `/volume_down` | 短按音量加/减；USB 使用 Indigo，BLE 使用 Consumer |
 | POST | `/match` | 可选 `force`、兼容字段 `probe`，重新检查屏幕与蓝牙连接；新关联必须有指针运动证明，`probe:true` 不会强制重测健康且已验证的关联 |
 | POST | `/pair` | `device`, `host`，手动指定对应关系 |
-| POST | `/calibration/auto` | 重试缺少配置的手机；省略 `device` 时处理所有连接设备；`verifyOnly:true` 只测量验证，不保存。响应的 `calibrationStart` 按设备报告 `started` 或 `not_started` 及原因；运行进度仍看 `/status` |
+| POST | `/calibration/auto` | 重试缺少配置的手机。省略 `device` 时检查所有连接设备。`verifyOnly:true` 只测量验证，不保存。响应的 `calibrationStart` 按设备报告 `started`、`already_absolute`、`reused` 或带原因的 `not_started`，运行进度见 `/status` |
 | POST | `/calibration/reload` | 热加载指定手机的配置 |
 
 `/tap`、`/move`、`/swipe` 支持以下坐标方式，原点均为画面左上角：
@@ -613,7 +613,9 @@ curl -s -X POST http://127.0.0.1:7390/home \
 
 自动测量状态可在 `/status` 的 `pointer.automaticCalibration` 查看。窗口鼠标、键盘或 API 的实际输入会中止后台探测或测量，优先处理用户操作；尚无有效曲线时，精确坐标操作仍会提示尚未就绪。背景动画、指针隐藏或变形、屏幕边缘裁切等可能使测量失败；失败不会保存新配置，也不会在同一会话中无限重测。保持画面静止后，可统一重试：`curl -s -X POST http://127.0.0.1:7390/calibration/auto -d '{}'`。已有配置不会被自动替换。
 
-网页脚本可用于额外诊断、验证候选模板或重新测量已有曲线：`python3 scripts/calibrate-pointer.py --auto --device '<完整设备ID>'`。只有检查不通过才重新测量。公共换算公式、自动适配和稳定模板的说明见[跨设备指针模型](pointer-model.md)。以下为可选的网页诊断步骤：
+若蓝牙坐标接口返回 `physical_identity_unresolved`，可在 `/status` 的 `capture.screens[].profileIdentityResolved` 检查身份是否已解析。解锁 iPhone、确认已信任此 Mac，然后单独连接该手机并重试匹配。
+
+网页脚本可用于额外诊断、验证候选模板或重新测量已有曲线。运行 `python3 scripts/calibrate-pointer.py --auto --device '<完整设备ID>'`，只有检查不通过才重新测量。脚本要求采集 ID 本身是 USB UDID。采集 ID 为 UUID 时，可在工作台用「重新校验」。公共换算公式和稳定模板见[跨设备指针模型](pointer-model.md)。
 
 1. 保持主程序运行，确认 USB 画面可用且手机已匹配蓝牙连接。
 2. 让 iPhone 能通过局域网访问 Mac，通常将两者连接到同一 Wi-Fi。

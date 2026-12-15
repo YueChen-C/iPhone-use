@@ -578,7 +578,7 @@ final class RelativePointerCalibrationTests: XCTestCase {
         try Data("not-json".utf8).write(to: directory.appendingPathComponent(brokenHost.uuidString + ".json"))
         let broken = RelativePointerCalibration.probeInputCalibration(
             host: brokenHost, screenID: "8bdbe135bcd781e8215eb391f48b2848608b292c", directory: directory)
-        XCTAssertEqual(broken.calibration?.screenID, "8bdbe135bcd781e8215eb391f48b2848608b292c")
+        XCTAssertEqual(broken.calibration?.screenID, "8BDBE135BCD781E8215EB391F48B2848608B292C")
         XCTAssertTrue(broken.required)
         let unknown = RelativePointerCalibration.probeInputCalibration(
             host: brokenHost, screenID: "unknown", directory: directory)
@@ -844,7 +844,7 @@ final class RelativePointerCalibrationTests: XCTestCase {
 
         let host = UUID()
         let loaded = try XCTUnwrap(RelativePointerCalibration.loadMatchingScreen(
-            host: host, screenSize: nil, screenID: canonical, directory: directory))
+            host: host, screenSize: nil, screenID: compactLowercase, directory: directory))
         XCTAssertEqual(loaded.host, host)
         XCTAssertEqual(loaded.screenID, canonical)
         XCTAssertEqual(loaded.distances, legacy.distances)

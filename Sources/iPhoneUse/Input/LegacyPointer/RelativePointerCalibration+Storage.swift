@@ -340,10 +340,10 @@ extension RelativePointerCalibration {
         if FileManager.default.fileExists(atPath: templateURL.path) {
             // A damaged or misidentified authoritative template must not expose
             // an older host copy as if it were the current measured curve.
-            return screenTemplate(screenID: canonical, directory: directory)?.routed(to: host, screenID: screenID)
+            return screenTemplate(screenID: canonical, directory: directory)?.routed(to: host)
         }
         if let legacyTemplate = screenTemplate(screenID: canonical, directory: directory) {
-            return legacyTemplate.routed(to: host, screenID: screenID)
+            return legacyTemplate.routed(to: host)
         }
         guard
             let urls = try? FileManager.default.contentsOfDirectory(
@@ -361,16 +361,16 @@ extension RelativePointerCalibration {
         guard let first = candidates.first,
             candidates.allSatisfy({ $0.routed(to: host) == first.routed(to: host) })
         else { return nil }
-        return first.routed(to: host, screenID: screenID)
+        return first.routed(to: host)
     }
 
     /// Only the transport destination may change. There is deliberately no
     /// operation that changes a measured profile's physical screen identity.
-    private func routed(to host: UUID, screenID requestedScreenID: String? = nil) -> Self {
+    private func routed(to host: UUID) -> Self {
         Self(
             host: host, screenWidth: screenWidth, screenHeight: screenHeight,
             reportInterval: reportInterval, distances: distances,
-            screenID: requestedScreenID ?? Self.canonicalScreenID(screenID) ?? screenID,
+            screenID: Self.canonicalScreenID(screenID),
             vectorModel: vectorModel)
     }
 }

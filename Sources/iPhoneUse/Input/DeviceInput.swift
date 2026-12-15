@@ -81,6 +81,7 @@ final class DeviceInput {
     /// soon as normal input supersedes them, including between probe attempts.
     var inputActivitySequence: UInt64 { backgroundSequence.current }
     private let calibrationRequired: Bool
+    let physicalIdentityUnresolved: Bool
     private let calibrationFilePresent: Bool
     private let screenSize: (() -> CGSize?)?
 
@@ -125,6 +126,7 @@ final class DeviceInput {
             "sessionCurrent": isCurrentSession,
             "relativePointerOrientation": pointerOrientation.rawValue,
             "coordinateMappingAvailable": coordinateMappingAvailable,
+            "physicalIdentityUnresolved": physicalIdentityUnresolved,
             "calibration": calibrationInfo,
         ]
     }
@@ -143,6 +145,7 @@ final class DeviceInput {
         session: UUID?,
         calibration: RelativePointerCalibration? = nil,
         calibrationRequired: Bool = false,
+        physicalIdentityUnresolved: Bool = false,
         calibrationFilePresent: Bool? = nil,
         calibrationRejected: Bool = false,
         calibrationIsVerified: @escaping () -> Bool = { true },
@@ -158,7 +161,8 @@ final class DeviceInput {
         self.host = host
         self.session = session
         self.calibration = calibration
-        self.calibrationRequired = calibrationRequired
+        self.calibrationRequired = calibrationRequired || physicalIdentityUnresolved
+        self.physicalIdentityUnresolved = physicalIdentityUnresolved
         self.calibrationFilePresent = calibrationFilePresent ?? calibrationRequired
         self.calibrationRejected = calibrationRejected
         self.screenSize = screenSize
@@ -1181,7 +1185,7 @@ extension DeviceInput {
     fileprivate func requireCoordinateMapping() throws {
         guard coordinateMappingAvailable else {
             clearPointerEstimate()
-            throw InputError.calibrationMismatch
+            throw physicalIdentityUnresolved ? InputError.physicalIdentityUnresolved : InputError.calibrationMismatch
         }
     }
 
@@ -1206,6 +1210,7 @@ extension DeviceInput {
         case muteKeyRequiresMuteCommand
         case pointerBusy
         case calibrationMismatch
+        case physicalIdentityUnresolved
         case invalidSwipe(String)
         case invalidHoldDuration
         case invalidScrollTicks
@@ -1221,11 +1226,12 @@ extension DeviceInput {
                 "mute is excluded from key; use mute or unmute so ringer state is verified over USB"
             case .pointerBusy: table.pointerBusy
             case .calibrationMismatch: table.calibrationMismatch
+            case .physicalIdentityUnresolved: table.physicalIdentityUnresolved
             case .invalidSwipe(let reason): table.invalidSwipePrefix(reason)
             case .invalidHoldDuration: "hold duration must be within 100...10000 ms (0.1...10.0 seconds)"
             case .invalidScrollTicks: "scroll ticks must be within 1...1000"
             case .pairingProbeUnavailable: table.pairingProbeUnavailable
-            case .pairingProbeBackpressure: "Bluetooth pointer reports remained queued under backpressure"
+            case .pairingProbeBackpressure: table.pairingProbeBackpressure
             }
         }
     }

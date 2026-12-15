@@ -51,6 +51,14 @@ enum BluetoothMatchRetryError: Error, CustomStringConvertible {
 /// association updates belong to DeviceRegistry; this type only reads/writes the file.
 struct DevicePairingStore {
     let file: URL
+    private var identityFile: URL {
+        file.deletingPathExtension().appendingPathExtension("physical-identities.json")
+    }
+
+    struct CalibrationIdentity: Codable, Equatable {
+        let host: UUID
+        let udid: String
+    }
 
     init(file: URL? = nil) {
         if let file {
@@ -75,8 +83,25 @@ struct DevicePairingStore {
     func save(_ pairings: [String: UUID]) {
         let encoded = pairings.mapValues(\.uuidString)
         if let data = try? JSONSerialization.data(withJSONObject: encoded, options: [.prettyPrinted]) {
-            try? data.write(to: file)
+            try? data.write(to: file, options: .atomic)
         }
+    }
+
+    func loadCalibrationIdentities(for pairings: [String: UUID]) -> [String: CalibrationIdentity] {
+        guard let data = try? Data(contentsOf: identityFile),
+            let saved = try? JSONDecoder().decode([String: CalibrationIdentity].self, from: data)
+        else { return [:] }
+        return saved.reduce(into: [:]) { result, entry in
+            guard pairings[entry.key] == entry.value.host,
+                let udid = RelativePointerCalibration.canonicalScreenID(entry.value.udid)
+            else { return }
+            result[entry.key] = CalibrationIdentity(host: entry.value.host, udid: udid)
+        }
+    }
+
+    func saveCalibrationIdentities(_ identities: [String: CalibrationIdentity]) {
+        guard let data = try? JSONEncoder().encode(identities) else { return }
+        try? data.write(to: identityFile, options: .atomic)
     }
 }
 
@@ -347,6 +372,20 @@ enum PointerScreenMatcher {
 /// calibration proves that the current USB screen belongs to another phone.
 /// The probe result is deliberately required before replacing any saved match.
 enum DevicePairingRecovery {
+    enum CalibrationOwnership: Equatable {
+        case matches, differs, unresolved
+
+        init(independentIdentity: String?, profileIdentity: String?) {
+            guard let expected = RelativePointerCalibration.canonicalScreenID(independentIdentity),
+                let measured = RelativePointerCalibration.canonicalScreenID(profileIdentity)
+            else {
+                self = .unresolved
+                return
+            }
+            self = expected == measured ? .matches : .differs
+        }
+    }
+
     /// A blocked recovery must protect existing identities, while absent
     /// phones' historical records must not prevent discovering a new screen.
     /// Screens whose saved host has an active outbound BLE reconnection wait

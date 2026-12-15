@@ -31,6 +31,57 @@ enum PointerRecalibrationResult {
     case absolute, relative
 }
 
+enum PointerCalibrationAdmission {
+    case started, alreadyAbsolute, reused, rejected(String)
+
+    func response(screenID: String) -> [String: String] {
+        switch self {
+        case .started: ["screen": screenID, "state": "started"]
+        case .alreadyAbsolute: ["screen": screenID, "state": "already_absolute"]
+        case .reused: ["screen": screenID, "state": "reused"]
+        case .rejected(let reason): ["screen": screenID, "state": "not_started", "reason": reason]
+        }
+    }
+}
+
+/// Admission errors are separate from measurement results and belong only
+/// to the capture, route and Bluetooth session that produced them.
+struct PointerCalibrationStartFailures {
+    struct Context: Equatable {
+        let screenID: String
+        let source: UUID
+        let run: UInt64
+        let route: UUID
+        let host: UUID
+        let session: UUID
+    }
+
+    private var failures: [String: (context: Context, reason: String)] = [:]
+
+    mutating func record(_ outcome: PointerCalibrationAdmission, for context: Context, measuring: Bool = false) {
+        switch outcome {
+        case .rejected(let reason):
+            guard !measuring else { return }
+            failures[context.screenID] = (context, reason)
+        case .started, .alreadyAbsolute, .reused:
+            if failures[context.screenID]?.context == context { clear(screenID: context.screenID) }
+        }
+    }
+
+    func reason(for context: Context) -> String? {
+        guard let failure = failures[context.screenID], failure.context == context else { return nil }
+        return failure.reason
+    }
+
+    mutating func clear(screenID: String) {
+        failures[screenID] = nil
+    }
+
+    mutating func retain(_ contexts: [String: Context]) {
+        failures = failures.filter { contexts[$0.key] == $0.value.context }
+    }
+}
+
 /// Registry-lock protected bookkeeping. Repeated status/matching refreshes must
 /// not launch concurrent measurements or continuously move a failing phone.
 struct PointerCalibrationJobs {
@@ -162,8 +213,8 @@ struct PointerCalibrationJobs {
         return !job.running && job.failure != nil && job.allowsAutomaticRetry
     }
 
-    func status(screenID: String) -> [String: Any]? {
-        guard let job = jobs[screenID] else { return nil }
+    func status(screenID: String, identity: Identity? = nil) -> [String: Any]? {
+        guard let job = jobs[screenID], identity == nil || job.identity == identity else { return nil }
         var result: [String: Any] = [
             "state": job.running ? "measuring" : (job.failure == nil ? "complete" : "unavailable"),
             "measuredCounts": job.measuredCounts,

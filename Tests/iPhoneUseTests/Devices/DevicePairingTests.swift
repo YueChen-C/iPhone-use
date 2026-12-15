@@ -42,6 +42,34 @@ final class DevicePairingTests: XCTestCase {
         XCTAssertNil(store.load())
     }
 
+    func testPhysicalIdentityEvidenceSurvivesReloadWithoutChangingPairingFormat() throws {
+        let store = DevicePairingStore(file: directory.appendingPathComponent("pairings.json"))
+        let host = UUID()
+        let captureID = UUID().uuidString
+        let physicalID = "00008101-0018242C3400001E"
+        let saved = [captureID: host]
+        store.save(saved)
+        XCTAssertTrue(store.loadCalibrationIdentities(for: saved).isEmpty)
+
+        store.saveCalibrationIdentities([
+            captureID: .init(host: host, udid: physicalID.lowercased()),
+            "unpaired": .init(host: host, udid: physicalID),
+        ])
+        XCTAssertEqual(store.load(), saved)
+        let historical = store.loadCalibrationIdentities(for: saved)
+        XCTAssertEqual(historical, [captureID: .init(host: host, udid: physicalID)])
+        XCTAssertTrue(store.loadCalibrationIdentities(for: [captureID: UUID()]).isEmpty)
+        XCTAssertTrue(store.loadCalibrationIdentities(for: [:]).isEmpty)
+
+        let replacementCaptureID = UUID().uuidString
+        XCTAssertNotEqual(replacementCaptureID, captureID)
+        typealias Ownership = DevicePairingRecovery.CalibrationOwnership
+        XCTAssertEqual(Ownership(independentIdentity: historical[captureID]?.udid, profileIdentity: physicalID), .matches)
+        XCTAssertEqual(Ownership(independentIdentity: "00008101-0018242C34000099", profileIdentity: physicalID), .differs)
+        XCTAssertEqual(Ownership(independentIdentity: replacementCaptureID, profileIdentity: physicalID), .unresolved)
+        XCTAssertEqual(Ownership(independentIdentity: nil, profileIdentity: physicalID), .unresolved)
+    }
+
     func testManualMatchPrefersOnlyTheSelectedPhonesSavedHost() {
         let saved = UUID(), peer = UUID(), unknown = UUID()
         XCTAssertEqual(BluetoothMatchRetry.candidate(

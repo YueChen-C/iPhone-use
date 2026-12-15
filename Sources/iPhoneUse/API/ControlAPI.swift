@@ -146,6 +146,9 @@ enum ControlAPI {
                           "mayHaveExecuted": error.inputDispatched, "replayAllowed": false], status: 409)
         } catch let error as USBInputFailure {
             return .json(error.json, status: error.httpStatus)
+        } catch DeviceInput.InputError.physicalIdentityUnresolved {
+            return .json(["error": StringsAPI.current.physicalIdentityUnresolved,
+                          "code": "physical_identity_unresolved"], status: 503)
         } catch DeviceInput.InputError.pointerBusy {
             return .error("\(DeviceInput.InputError.pointerBusy)", status: 409)
         } catch {
@@ -260,8 +263,7 @@ enum ControlAPI {
         .json(["capture": captureStatus(), "devices": DeviceRegistry.shared.all().map(\.json)])
     }
 
-    /// Nominal acquisition UIDs can differ from independently verified physical
-    /// USB identities. Expose both while identity checks are pending or fail too.
+    /// Report capture keys and whether a physical calibration identity is ready.
     private static func captureStatus() -> [String: Any] {
         let manager = ScreenCaptureManager.shared
         return [
@@ -276,6 +278,7 @@ enum ControlAPI {
                     "identityVerified": manager.identityVerified(for: screen),
                     "displayIdentityConfirmed": screen.displayIdentityConfirmed,
                     "permitsPointerAssociation": manager.permitsPointerAssociation(for: screen),
+                    "profileIdentityResolved": DeviceRegistry.shared.profileIdentity(for: screen) != nil,
                 ]
                 if let error = screen.captureError {
                     info["captureError"] = error
@@ -357,6 +360,7 @@ enum ControlAPI {
         let input = try DeviceRegistry.shared.input(for: device)
         guard input.isPointerReady else {
             input.invalidatePointerEstimate(preservingBackgroundMotion: true)
+            if input.physicalIdentityUnresolved { throw DeviceInput.InputError.physicalIdentityUnresolved }
             throw DeviceError(StringsAPI.current.pointerNotReady)
         }
         DeviceRegistry.shared.cancelBackgroundMotion(for: device)
@@ -412,6 +416,7 @@ enum ControlAPI {
             // Keep readiness ahead of parameter parsing. API callers may have no window
             // polling readiness, and a lost subscription or screen change invalidates origin.
             input.invalidatePointerEstimate(preservingBackgroundMotion: true)
+            if input.physicalIdentityUnresolved { throw DeviceInput.InputError.physicalIdentityUnresolved }
             return .error(StringsAPI.current.pointerNotReady, status: 503)
         }
         DeviceRegistry.shared.cancelBackgroundMotion(for: device)

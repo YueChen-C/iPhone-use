@@ -9,17 +9,6 @@ final class CaptureContinuityTests: XCTestCase {
     private let a = CaptureScreenMapping.USBRoute(entryID: 1, sourceInstance: UUID(), run: 0)
     private let b = CaptureScreenMapping.USBRoute(entryID: 2, sourceInstance: UUID(), run: 0)
 
-    func testLateSingleDevicePinCanBeRefreshedWithoutReplacingCaptureSource() {
-        XCTAssertTrue(CaptureDiscoveryPinResolver.needsPinRefresh(
-            sourceExists: false, hasPin: false, singleDeviceAvailable: false))
-        XCTAssertTrue(CaptureDiscoveryPinResolver.needsPinRefresh(
-            sourceExists: true, hasPin: false, singleDeviceAvailable: true))
-        XCTAssertFalse(CaptureDiscoveryPinResolver.needsPinRefresh(
-            sourceExists: true, hasPin: false, singleDeviceAvailable: false))
-        XCTAssertFalse(CaptureDiscoveryPinResolver.needsPinRefresh(
-            sourceExists: true, hasPin: true, singleDeviceAvailable: true))
-    }
-
     func testLateSingleDevicePinCannotPromoteAnExistingCaptureSource() {
         XCTAssertTrue(CaptureSingleDeviceAdmission.canAssume(
             requiresDisplayVerification: false, discoveredDeviceCount: 1,
