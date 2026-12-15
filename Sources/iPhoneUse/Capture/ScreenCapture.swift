@@ -518,6 +518,12 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
         lock.withLock { screens[screen.id] === screen && verifiedScreenIDs.contains(screen.id) }
     }
 
+    /// Read the published profile and current screen together, independently
+    /// of the attachment cache used by the native USB clients.
+    func profileIdentity(for screen: ScreenCaptureSession) -> String? {
+        lock.withLock { screens[screen.id] === screen ? screen.profileScreenID : nil }
+    }
+
     func startRecording(
         screen: ScreenCaptureSession, destination: URL,
         completion: @escaping (Result<URL, Error>) -> Void
@@ -541,11 +547,13 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
 
     /// Explicit matching can retry after identical/black/dynamic screens become
     /// distinguishable. Status polling never starts new screenshot work.
-    func retryIdentityVerification() {
+    func retryIdentityVerification(includeKnownSingleDeviceProfile: Bool = false) {
         let job: (UInt64, [String: ScreenCaptureSource])? = lock.withLock {
             guard !isStopped, !sources.isEmpty else { return nil }
             if verificationState == .singleDevice {
-                guard !opaqueUSBBindingCandidate(sources: sources, topology: usbTopology).isEmpty else { return nil }
+                guard (includeKnownSingleDeviceProfile && needsSingleDeviceProfileVerification())
+                    || !opaqueUSBBindingCandidate(sources: sources, topology: usbTopology).isEmpty
+                else { return nil }
                 return (identityGeneration, sources)
             }
             guard verificationState == .failed || verificationState == .unavailable
@@ -685,6 +693,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             }
             let multiDevice = activeIDs.count > 1 || (observed?.attachedEntryIDs.count ?? 0) > 1
             changed = topologyChanged || before != provenRoutes.count
+                || screens.values.contains(where: \.calibrationProofNeedsRecheck)
                 || (multiDevice && !requiresDisplayVerification)
             if changed || Set(sources.keys) != activeIDs {
                 for screen in screens.values {
@@ -908,8 +917,11 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
     }
 
     /// Keep confirmed screen objects and their input workers while the route survives.
-    private func rebuildScreens(mapping: [String: String]) {
-        var proven = stableMappings()
+    private func rebuildScreens(
+        mapping: [String: String], verifiedProfiles: [String: CaptureCalibrationIdentity] = [:]
+    ) {
+        let stable = stableMappings()
+        var proven = stable
         for (id, sourceID) in mapping {
             guard let size = sources[sourceID]?.size else { continue }
             confirmedSizes[id] = size
@@ -935,19 +947,23 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 return CaptureScreenMapping.currentSingleDevicePin(
                     sourcePin: source.pinnedUSBDevice, topology: usbTopology)
             }()
-            let profileID = NativeDDIInspection.canonicalUDID(entry.key)
-                ?? (proven[entry.key] == entry.value
-                    ? USBPhysicalIdentity.shared.knownUDID(for: entry.key) : nil)
-                ?? currentSinglePin.flatMap { $0.serial.flatMap(NativeDDIInspection.canonicalUDID) }
+            let run = source.captureRun
+            let retainedProfile = stable[entry.key] == entry.value || currentSinglePin != nil
+                ? previous?.calibrationIdentity : nil
+            let calibrationIdentity = [verifiedProfiles[entry.key], retainedProfile].compactMap { $0 }.first {
+                $0.resolved(source: source.instanceID, run: run) != nil
+            } ?? CaptureCalibrationIdentity(
+                captureID: entry.key, verifiedUDID: currentSinglePin?.serial, source: source.instanceID, run: run)
             if !displayConfirmed, let previous, !previous.displayIdentityConfirmed,
-                previous.sourceInstanceID == source.instanceID, previous.expectedSize == expectedSize {
+                previous.sourceInstanceID == source.instanceID, previous.expectedSize == expectedSize,
+                previous.calibrationIdentity == calibrationIdentity {
                 result[entry.key] = previous
                 return
             }
             let identity = associationIdentities.identity(physicalID: entry.key, isConfirmed: displayConfirmed)
             if let previous, previous.sourceInstanceID == source.instanceID,
                 previous.associationIdentity == identity, previous.expectedSize == expectedSize,
-                previous.profileScreenID == profileID {
+                previous.calibrationIdentity == calibrationIdentity {
                 previous.setDisplayIdentityConfirmed(displayConfirmed)
                 result[entry.key] = previous
                 return
@@ -955,7 +971,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             result[entry.key] = ScreenCaptureSession(
                 id: entry.key, name: physical.name, source: source,
                 associationIdentity: identity, displayIdentityConfirmed: displayConfirmed,
-                expectedSize: expectedSize, profileScreenID: profileID)
+                expectedSize: expectedSize, calibrationIdentity: calibrationIdentity)
         }
         for (id, previous) in previousScreens where screens[id] !== previous {
             previous.setDisplayIdentityConfirmed(false)
@@ -1008,6 +1024,16 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
         return [id: udid]
     }
 
+    /// A single-device pin can prove which attachment supplies the image even
+    /// if its serial is unavailable. An explicit matching request can confirm
+    /// a historical binding through the existing verifier.
+    private func needsSingleDeviceProfileVerification() -> Bool {
+        guard sources.count == 1, let (id, source) = sources.first, source.hasFrame,
+            screens[id]?.profileScreenID == nil, USBValeriaConfigurator.isOpaqueCaptureUUID(id)
+        else { return false }
+        return USBPhysicalIdentity.shared.knownUDID(for: id) != nil
+    }
+
     private func verifyIdentity(
         generation: UInt64, sources: [String: ScreenCaptureSource], recoveryAttempt: Int
     ) {
@@ -1019,6 +1045,9 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
         }
         guard let (retained, topology, currentEntries, sourceEntries) = snapshot else { return }
         let candidates = opaqueUSBBindingCandidate(sources: sources, topology: topology)
+        let historicalUDIDs = sources.keys.reduce(into: [String: String]()) { result, id in
+            result[id] = USBPhysicalIdentity.shared.knownUDID(for: id)
+        }
         let runs = sources.mapValues(\.captureRun)
         let sizes = sources.compactMapValues(\.size)
         let reserved = Set(retained.values)
@@ -1068,13 +1097,25 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 verificationState = verifiedScreenIDs.isEmpty ? .pending : .partiallyVerified
                 return (CaptureIdentityRecovery.delay(attempt: recoveryAttempt), min(2, recoveryAttempt + 1))
             }
-            var learnedBinding = false
-            for (id, udid) in candidates where evidence.independent[id] == id {
-                learnedBinding = USBPhysicalIdentity.shared.learn(identity: id, udid: udid) || learnedBinding
+            // Only independent matches can use a learned binding as physical
+            // profile evidence. Display mappings inferred by exclusion cannot.
+            let verifiedProfiles = evidence.independent.reduce(into: [String: CaptureCalibrationIdentity]()) { result, match in
+                let id = match.key
+                guard let source = sources[match.value], let run = runs[match.value] else { return }
+                var udid = historicalUDIDs[id]
+                if match.value == id, let candidate = candidates[id],
+                    USBPhysicalIdentity.shared.learn(identity: id, udid: candidate) {
+                    udid = candidate
+                }
+                result[id] = CaptureCalibrationIdentity(
+                    captureID: id, verifiedUDID: udid, source: source.instanceID, run: run)
             }
-            if verificationState == .singleDevice, !candidates.isEmpty {
-                if learnedBinding { changed = true }
-                // A failed native verification must not change single-device capture.
+            if verificationState == .singleDevice {
+                // This check publishes a profile for an already admitted single
+                // device. The single-device display gate stays independent.
+                if !verifiedProfiles.isEmpty {
+                    rebuildScreens(mapping: [:], verifiedProfiles: verifiedProfiles)
+                }
                 return nil
             }
             let routes = currentUSBRoutes()
@@ -1087,7 +1128,7 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             case .verified(let found), .partiallyVerified(let found): mapping = found
             case .failed, .unavailable: mapping = [:]
             }
-            rebuildScreens(mapping: mapping)
+            rebuildScreens(mapping: mapping, verifiedProfiles: verifiedProfiles)
             if verifiedScreenIDs.count == sources.count {
                 verificationState = .verified
             } else if !verifiedScreenIDs.isEmpty {
@@ -1158,9 +1199,9 @@ final class ScreenCaptureSession {
     private let source: ScreenCaptureSource
     private let displayIdentity: CaptureDisplayIdentity
     let expectedSize: CGSize?
-    /// Stable physical identity for calibration, attached to this screen
-    /// instance rather than the short-lived presentation enumeration cache.
-    let profileScreenID: String?
+    fileprivate let calibrationIdentity: CaptureCalibrationIdentity?
+    fileprivate var profileScreenID: String? { calibrationIdentity?.resolved(source: sourceInstanceID, run: captureRun) }
+    fileprivate var calibrationProofNeedsRecheck: Bool { calibrationIdentity != nil && profileScreenID == nil }
 
     var sourceID: String { source.id }
     var sourceInstanceID: UUID { source.instanceID }
@@ -1174,7 +1215,8 @@ final class ScreenCaptureSession {
 
     fileprivate init(
         id: String, name: String, source: ScreenCaptureSource, associationIdentity: UUID,
-        displayIdentityConfirmed: Bool, expectedSize: CGSize? = nil, profileScreenID: String? = nil
+        displayIdentityConfirmed: Bool, expectedSize: CGSize? = nil,
+        calibrationIdentity: CaptureCalibrationIdentity? = nil
     ) {
         self.id = id
         self.name = name
@@ -1182,7 +1224,7 @@ final class ScreenCaptureSession {
         self.associationIdentity = associationIdentity
         displayIdentity = CaptureDisplayIdentity(confirmed: displayIdentityConfirmed)
         self.expectedSize = expectedSize
-        self.profileScreenID = profileScreenID
+        self.calibrationIdentity = calibrationIdentity
     }
 
     fileprivate func setDisplayIdentityConfirmed(_ confirmed: Bool) {

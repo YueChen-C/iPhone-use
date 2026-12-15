@@ -48,6 +48,33 @@ struct CaptureAssociationIdentity {
     }
 }
 
+/// A physical calibration identity belongs to the confirmed capture session.
+/// For opaque capture IDs, the proof applies only to the source run that was checked.
+struct CaptureCalibrationIdentity: Equatable {
+    private let udid: String
+    private let verifiedSource: UUID?
+    private let verifiedRun: UInt64
+
+    init?(captureID: String, verifiedUDID: String?, source: UUID, run: UInt64) {
+        if let direct = NativeDDIInspection.canonicalUDID(captureID) {
+            udid = direct
+            verifiedSource = nil
+            verifiedRun = 0
+        } else if let verifiedUDID, let canonical = NativeDDIInspection.canonicalUDID(verifiedUDID) {
+            udid = canonical
+            verifiedSource = source
+            verifiedRun = run
+        } else {
+            return nil
+        }
+    }
+
+    func resolved(source: UUID, run: UInt64) -> String? {
+        if let verifiedSource, verifiedSource != source || verifiedRun != run { return nil }
+        return udid
+    }
+}
+
 /// Keep surviving preview mappings during topology verification, including
 /// mappings that differ from AVFoundation's nominal device IDs.
 enum CaptureScreenMapping {

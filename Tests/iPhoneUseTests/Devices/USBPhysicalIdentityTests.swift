@@ -110,6 +110,33 @@ final class USBPhysicalIdentityTests: XCTestCase {
         XCTAssertEqual(resolver.presentationUDID(for: opaque), udid)
     }
 
+    func testPublishedCalibrationIdentitySurvivesAttachmentCacheExpiryWithoutRefreshing() throws {
+        let queue = DispatchQueue(label: "usb-physical-identity-calibration-tests")
+        var clock = Date(timeIntervalSince1970: 1_000)
+        let devices = DeviceList(.success([udid]))
+        let resolver = USBPhysicalIdentity(loadAttachedUDIDs: devices.load,
+            store: MemoryStore([opaque: udid]), now: { clock }, queue: queue)
+        let source = UUID()
+        let proof = try XCTUnwrap(CaptureCalibrationIdentity(captureID: opaque,
+            verifiedUDID: resolver.knownUDID(for: opaque), source: source, run: 1))
+        XCTAssertEqual(try resolver.attachedUDIDs(), [udid])
+        XCTAssertEqual(resolver.presentationUDID(for: opaque), udid)
+
+        for _ in 0..<6 {
+            clock.addTimeInterval(1)
+            XCTAssertEqual(proof.resolved(source: source, run: 1), udid)
+        }
+        queue.sync {}
+        XCTAssertEqual(devices.calls, 1, "Reading the published route must not refresh USB enumeration")
+
+        // The native attachment UI still requires a fresh snapshot, independently of BLE calibration.
+        XCTAssertNil(resolver.presentationUDID(for: opaque))
+        queue.sync {}
+        XCTAssertEqual(devices.calls, 2)
+        XCTAssertNil(proof.resolved(source: source, run: 2), "Capture restart requires fresh confirmation")
+        XCTAssertNil(proof.resolved(source: UUID(), run: 1), "A replacement source cannot inherit the proof")
+    }
+
     func testMultipleAttachedDevicesStayUnresolvedAndAreNeverGuessed() throws {
         let devices = DeviceList(.success([udid, secondUDID]))
         let store = MemoryStore()
