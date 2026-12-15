@@ -6,19 +6,21 @@ enum PointerCalibrationMode {
     var reusesExisting: Bool { self == .automatic }
     var savesProfile: Bool { self != .verifyOnly }
     var allowsAutomaticRetry: Bool { self != .recalibrate }
+    // verifyOnly measures the relative route without switching the active mode.
+    var prefersAbsolute: Bool { self != .verifyOnly }
+
+    /// An interrupted absolute observation must propagate instead of moving
+    /// again. Only a completed negative result allows relative fallback.
+    func measure<Profile>(
+        verifyAbsolute: () throws -> Bool, measureRelative: () throws -> Profile
+    ) throws -> (mode: PointerRecalibrationResult, profile: Profile?) {
+        if prefersAbsolute, try verifyAbsolute() { return (.absolute, nil) }
+        return (.relative, try measureRelative())
+    }
 }
 
 enum PointerRecalibrationResult {
     case absolute, relative
-
-    /// Lack of an absolute report or proof can fall back to relative. An
-    /// interrupted/failed observation must propagate instead of moving again.
-    static func choose<Profile>(
-        verifyAbsolute: () throws -> Bool, measureRelative: () throws -> Profile
-    ) throws -> (mode: Self, profile: Profile?) {
-        if try verifyAbsolute() { return (.absolute, nil) }
-        return (.relative, try measureRelative())
-    }
 }
 
 /// Registry-lock protected bookkeeping. Repeated status/matching refreshes must

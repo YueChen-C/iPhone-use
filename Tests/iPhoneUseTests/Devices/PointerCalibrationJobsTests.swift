@@ -3,24 +3,38 @@ import XCTest
 @testable import iPhoneUse
 
 final class PointerCalibrationJobsTests: XCTestCase {
-    func testManualRecheckSelectsModeFromProofAndDoesNotFallbackAfterInterruption() throws {
-        var measurements = 0
-        func measure() -> String { measurements += 1; return "measured profile" }
+    func testAutomaticAndManualCalibrationPreferAbsoluteProofAndDoNotFallbackOnInterruption() throws {
+        for mode in [PointerCalibrationMode.automatic, .recalibrate] {
+            var measurements = 0
+            func measure() -> String { measurements += 1; return "measured profile" }
 
-        let absolute = try PointerRecalibrationResult.choose(verifyAbsolute: { true }, measureRelative: measure)
-        XCTAssertEqual(absolute.mode, .absolute)
-        XCTAssertNil(absolute.profile)
-        XCTAssertEqual(measurements, 0)
+            let absolute = try mode.measure(verifyAbsolute: { true }, measureRelative: measure)
+            XCTAssertEqual(absolute.mode, .absolute)
+            XCTAssertNil(absolute.profile)
+            XCTAssertEqual(measurements, 0)
 
-        let relative = try PointerRecalibrationResult.choose(verifyAbsolute: { false }, measureRelative: measure)
-        XCTAssertEqual(relative.mode, .relative)
-        XCTAssertEqual(relative.profile, "measured profile")
-        XCTAssertEqual(measurements, 1)
+            let relative = try mode.measure(verifyAbsolute: { false }, measureRelative: measure)
+            XCTAssertEqual(relative.mode, .relative)
+            XCTAssertEqual(relative.profile, "measured profile")
+            XCTAssertEqual(measurements, 1)
 
-        XCTAssertThrowsError(try PointerRecalibrationResult.choose(
-            verifyAbsolute: { throw DeviceInput.InputError.pairingProbeUnavailable }, measureRelative: measure))
-        XCTAssertEqual(measurements, 1)
+            XCTAssertThrowsError(try mode.measure(
+                verifyAbsolute: { throw DeviceInput.InputError.pairingProbeUnavailable }, measureRelative: measure))
+            XCTAssertEqual(measurements, 1)
+        }
+        XCTAssertTrue(PointerCalibrationMode.automatic.reusesExisting)
         XCTAssertFalse(PointerCalibrationMode.recalibrate.reusesExisting)
+    }
+
+    func testVerifyOnlyKeepsTheRelativeMeasurementPath() throws {
+        let result = try PointerCalibrationMode.verifyOnly.measure(
+            verifyAbsolute: {
+                XCTFail("verifyOnly measures the relative pointer without committing a mode change")
+                return true
+            }, measureRelative: { "measured profile" })
+        XCTAssertEqual(result.mode, .relative)
+        XCTAssertEqual(result.profile, "measured profile")
+        XCTAssertFalse(PointerCalibrationMode.verifyOnly.savesProfile)
     }
 
     func testManualFailurePreservesExistingProofAndDoesNotMovePhoneAgainAutomatically() {
