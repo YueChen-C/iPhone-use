@@ -283,6 +283,14 @@ final class DevicePairingTests: XCTestCase {
         XCTAssertFalse(PointerScreenMatcher.matchesAbsoluteRoundTrip([[0], [1], [0]]))
     }
 
+    func testPairingProbeHonorsLivePointerReportSubscriptions() {
+        XCTAssertFalse(DevicePairingRecovery.shouldProbeAbsolute(preferred: true, subscribedReports: [.relativeMouse]))
+        XCTAssertTrue(DevicePairingRecovery.shouldProbeAbsolute(preferred: false, subscribedReports: [.absolutePointer]))
+        let both: Set<ReportID> = [.absolutePointer, .relativeMouse]
+        XCTAssertTrue(DevicePairingRecovery.shouldProbeAbsolute(preferred: true, subscribedReports: both))
+        XCTAssertFalse(DevicePairingRecovery.shouldProbeAbsolute(preferred: false, subscribedReports: both))
+    }
+
     func testOnlyOneCompleteAbsoluteProofCanSkipRelativeDiscovery() {
         XCTAssertEqual(
             DevicePairingRecovery.absoluteProbeResults(verified: [false, true, false]),

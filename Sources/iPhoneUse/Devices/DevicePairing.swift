@@ -367,6 +367,11 @@ enum DevicePairingRecovery {
         case unavailable
     }
 
+    /// A saved curve can prefer relative discovery only while that report is available.
+    static func shouldProbeAbsolute(preferred: Bool, subscribedReports: Set<ReportID>) -> Bool {
+        subscribedReports.contains(.absolutePointer) && (preferred || !subscribedReports.contains(.relativeMouse))
+    }
+
     /// A complete absolute trajectory already identifies the driven screen.
     /// Scores or ambiguous trajectories must still use relative discovery.
     static func absoluteProbeResults(verified: [Bool]) -> [ProbeResult]? {

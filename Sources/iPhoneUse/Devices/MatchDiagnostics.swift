@@ -15,6 +15,7 @@ enum MatchDiagnosticsPhase {
         if unmatchedScreenCount == 0 || unmatchedHostCount == 0 { return "no_unmatched_pair" }
         if commitRejected || probeHitCount > 0 { return "association_commit_rejected" }
         switch probeFailure {
+        case "waiting_for_pointer_subscription": return "waiting_for_pointer_subscription"
         case "waiting_for_fresh_capture_frame": return "waiting_for_fresh_capture_frame"
         case "bluetooth_backpressure": return "waiting_for_bluetooth_drain"
         case "probe_cancelled": return "probe_cancelled"

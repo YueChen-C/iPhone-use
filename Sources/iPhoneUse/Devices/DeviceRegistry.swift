@@ -74,6 +74,7 @@ final class DeviceRegistry {
         var orientations: [ObjectIdentifier: RelativePointerScreenMatcher.Orientation] = [:]
         var pointerOrigins: [ObjectIdentifier: (point: CGPoint, activity: UInt64)] = [:]
         var preparedScreens: Set<ObjectIdentifier> = []
+        var absoluteProof: PointerCalibrationJobs.AbsoluteProof?
         var failure: String?
     }
     /// Recovery and generic discovery share one motion proof per host/round.
@@ -1594,7 +1595,13 @@ final class DeviceRegistry {
                 && input.inputActivitySequence == sequence && input.isCurrentSession
                 && HIDPeripheral.shared.isReady(report: report, host: host, session: session)
         }
-        if verifyAbsolute {
+        let subscribedReports = HIDPeripheral.shared.subscribedPointerReports(for: host, session: session)
+        guard !subscribedReports.isEmpty else {
+            return failed(interruptionFailure() ?? "waiting_for_pointer_subscription")
+        }
+        let probesAbsolute = DevicePairingRecovery.shouldProbeAbsolute(
+            preferred: verifyAbsolute, subscribedReports: subscribedReports)
+        if probesAbsolute {
             var freshFrameUnavailable = false
             func runAbsoluteTriangle(_ targets: [PointerScreenMatcher.ProbeTarget]) throws -> Bool {
                 guard targets.count == 3 else { return false }
@@ -1686,6 +1693,14 @@ final class DeviceRegistry {
             log("absolute trajectory matched \(host); relative discovery skipped")
             return finished(evidence)
         }
+        guard HIDPeripheral.shared.isReady(report: .relativeMouse, host: host, session: session) else {
+            let reason = probesAbsolute ? "no_unique_trajectory" : "waiting_for_pointer_subscription"
+            evidence.failure = interruptionFailure() ?? reason
+            return finished(evidence)
+        }
+        // Only a unique absolute trajectory can select absolute mode. A
+        // relative match cannot resolve ambiguous absolute landings.
+        evidence.absoluteScreens.removeAll()
         let order = PointerScreenMatcher.candidateOrder(
             scores: screens.map { evidence.scores[ObjectIdentifier($0)] ?? 0 })
         let rankedScreens = order.map { screens[$0] }
@@ -1826,27 +1841,25 @@ final class DeviceRegistry {
         {
             log("observed pointer origin retained for \(screen.name); initial homing skipped")
         }
-        if !hasProfile, absoluteVerified {
+        if absoluteVerified {
+            guard let size = screen.size,
+                HIDPeripheral.shared.isReady(report: .absolutePointer, host: input.host, session: session)
+            else { return false }
+            let proof = PointerCalibrationJobs.AbsoluteProof(
+                identity: .init(screenID: screen.id, host: input.host, session: session),
+                capture: screen.associationIdentity,
+                routeGeneration: USBInputController.shared.generation(screen.id), size: size)
             do {
-                if let profileScreenID {
+                if !hasProfile, let profileScreenID {
                     try RelativePointerCalibration.clearRequirementAfterAbsoluteProof(screenID: profileScreenID)
-                } else if let size = screen.size {
-                    // The motion proof is valid for this live association even
-                    // when an opaque capture UID cannot yet key a disk profile.
-                    // Retain only this host/session/route-scoped absolute proof.
-                    lock.withLock {
-                        calibrationJobs.recordAbsolute(.init(
-                            identity: .init(screenID: screen.id, host: input.host, session: session),
-                            capture: screen.associationIdentity,
-                            routeGeneration: USBInputController.shared.generation(screen.id), size: size))
-                    }
                 }
-                if input.needsCalibration {
+                if input.calibration != nil || input.needsCalibration {
                     let beforeRetirement = input.inputActivitySequence
                     try input.retireForCalibrationReload()
                     guard input.inputActivitySequence == beforeRetirement &+ 1 else { return false }
                     probeActivities?[ObjectIdentifier(input)] = (input, input.inputActivitySequence)
                 }
+                probeEvidence[input.host]?.absoluteProof = proof
                 probeEvidence[input.host]?.preparedScreens.insert(key)
                 return true
             } catch {
@@ -1905,8 +1918,14 @@ final class DeviceRegistry {
                     guard let screen = screens.first(where: { $0.id == id }),
                         let session = sessions[host], let evidence = probeEvidence[host]
                     else { return false }
-                    return evidence.session == session
-                        && evidence.preparedScreens.contains(ObjectIdentifier(screen))
+                    guard evidence.session == session,
+                        evidence.preparedScreens.contains(ObjectIdentifier(screen))
+                    else { return false }
+                    guard let proof = evidence.absoluteProof else { return true }
+                    return proof.identity == .init(screenID: id, host: host, session: session)
+                        && proof.capture == screen.associationIdentity && proof.size == screen.size
+                        && USBInputController.shared.permitsBLE(id, generation: proof.routeGeneration)
+                        && HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session)
                 })
             else { return false }
         }
@@ -1926,6 +1945,9 @@ final class DeviceRegistry {
                     let association = Association(screen: screen.associationIdentity, host: host, session: session)
                     verifiedAssociations.insert(association)
                     pointerOrientations[association] = probeEvidence[host]?.orientations[ObjectIdentifier(screen)]
+                    if let proof = probeEvidence[host]?.absoluteProof {
+                        calibrationJobs.recordAbsolute(proof)
+                    }
                 }
             }
             pointerOrientations = pointerOrientations.filter { association, _ in

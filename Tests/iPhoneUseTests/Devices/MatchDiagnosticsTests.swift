@@ -21,6 +21,7 @@ final class MatchDiagnosticsTests: XCTestCase {
         XCTAssertEqual(phase(framed: 0), "waiting_for_capture_frames")
         XCTAssertEqual(phase(hosts: 0, pointerReady: 0), "no_connected_bluetooth_hosts")
         XCTAssertEqual(phase(pointerReady: 0), "waiting_for_pointer_subscription")
+        XCTAssertEqual(phase(probeFailure: "waiting_for_pointer_subscription"), "waiting_for_pointer_subscription")
         XCTAssertEqual(phase(unmatchedScreens: 0), "no_unmatched_pair")
         XCTAssertEqual(phase(unmatchedHosts: 0), "no_unmatched_pair")
         XCTAssertEqual(phase(), "association_not_added")
