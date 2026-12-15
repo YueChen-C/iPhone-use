@@ -9,14 +9,22 @@ enum PointerCalibrationMode {
     // verifyOnly measures the relative route without switching the active mode.
     var prefersAbsolute: Bool { self != .verifyOnly }
 
-    /// An interrupted absolute observation must propagate instead of moving
-    /// again. Only a completed negative result allows relative fallback.
+    /// An interrupted absolute observation ends the probe. A completed
+    /// negative result can use the saved curve or start a fresh measurement.
     func measure<Profile>(
-        verifyAbsolute: () throws -> Bool, measureRelative: () throws -> Profile
-    ) throws -> (mode: PointerRecalibrationResult, profile: Profile?) {
-        if prefersAbsolute, try verifyAbsolute() { return (.absolute, nil) }
-        return (.relative, try measureRelative())
+        reuseSavedRelative: Bool = false, verifyAbsolute: () throws -> Bool,
+        measureRelative: () throws -> Profile
+    ) throws -> PointerCalibrationMeasurement<Profile> {
+        if prefersAbsolute, try verifyAbsolute() { return .absolute }
+        if reusesExisting, reuseSavedRelative { return .savedRelative }
+        return .measuredRelative(try measureRelative())
     }
+}
+
+enum PointerCalibrationMeasurement<Profile> {
+    case absolute
+    case savedRelative
+    case measuredRelative(Profile)
 }
 
 enum PointerRecalibrationResult {
@@ -73,7 +81,7 @@ struct PointerCalibrationJobs {
 
     mutating func begin(
         _ identity: Identity, retry: Bool, mode: PointerCalibrationMode = .automatic,
-        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        reuseSavedRelative: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
         guard jobs[identity.screenID]?.running != true else { return false }
         let previous = jobs[identity.screenID]
@@ -89,7 +97,8 @@ struct PointerCalibrationJobs {
         attempted.insert(identity)
         let rejected = hasRejectedCalibration(identity)
         jobs[identity.screenID] = Job(
-            identity: identity, allowsAutomaticRetry: mode.allowsAutomaticRetry, rejectedExisting: rejected,
+            identity: identity, allowsAutomaticRetry: mode.allowsAutomaticRetry && !reuseSavedRelative,
+            rejectedExisting: rejected,
             attempts: !retry && sameSession ? (previous?.attempts ?? 0) + 1 : 1)
         return true
     }

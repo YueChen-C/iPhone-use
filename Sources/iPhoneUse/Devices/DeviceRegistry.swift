@@ -735,9 +735,13 @@ final class DeviceRegistry {
         guard input.isCurrentSession, let session = input.session else {
             return rejected("The Bluetooth session changed before pointer calibration could start.")
         }
-        let reportReady = HIDPeripheral.shared.isReady(report: .relativeMouse, host: host, session: session)
-            || (mode.prefersAbsolute
-                && HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session))
+        let reuseSavedRelative = mode.reusesExisting && input.calibration?.matches(size) == true && !input.needsCalibration
+        let absoluteReady = mode.prefersAbsolute
+            && HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session)
+        if reuseSavedRelative, !absoluteReady {
+            return "The matching saved pointer calibration is available for reuse."
+        }
+        let reportReady = absoluteReady || HIDPeripheral.shared.isReady(report: .relativeMouse, host: host, session: session)
         guard reportReady else {
             return rejected("The Bluetooth pointer report is not subscribed yet; reconnect AssistiveTouch and retry.")
         }
@@ -756,7 +760,7 @@ final class DeviceRegistry {
             guard pairings[device.id] == host else {
                 return (false, "The Bluetooth pairing changed before pointer calibration could start.")
             }
-            guard calibrationJobs.begin(identity, retry: retry, mode: mode) else {
+            guard calibrationJobs.begin(identity, retry: retry, mode: mode, reuseSavedRelative: reuseSavedRelative) else {
                 return (false, "Pointer calibration is already running or this automatic retry is not currently permitted.")
             }
             calibrationStartFailures[device.id] = nil
@@ -829,10 +833,11 @@ final class DeviceRegistry {
                         })
                 }
                 let measurement = try mode.measure(
+                    reuseSavedRelative: reuseSavedRelative,
                     verifyAbsolute: {
                         // Missing transport support is different from an interrupted probe.
                         guard HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session) else {
-                            log("absolute pointer report unavailable for \(device.screen.name); trying relative pointer")
+                            log("absolute pointer report unavailable for \(device.screen.name); checking relative fallback")
                             return false
                         }
                         var lastSequence = device.screen.observationFrame()?.sequence ?? 0
@@ -852,12 +857,24 @@ final class DeviceRegistry {
                                 return observation.pixels
                             })
                         if !verified {
-                            log("absolute pointer targets did not match for \(device.screen.name); trying relative pointer")
+                            log("absolute pointer targets did not match for \(device.screen.name); checking relative fallback")
                         }
                         return verified
                     }, measureRelative: measureRelative)
-                result = measurement.mode
-                let resolution = measurement.profile
+                let resolution: AutomaticPointerCalibration.Resolution?
+                switch measurement {
+                case .absolute:
+                    result = .absolute
+                    resolution = nil
+                case .savedRelative:
+                    // File validation is enough to use the curve. Leave sessionVerified
+                    // reserved for a measured result and keep the input cache in place.
+                    log("using saved relative pointer calibration for \(device.screen.name)")
+                    return
+                case .measuredRelative(let measured):
+                    result = .relative
+                    resolution = measured
+                }
                 let report: ReportID = result == .absolute ? .absolutePointer : .relativeMouse
                 guard isReady(report) else { throw DeviceError("device changed during pointer calibration") }
                 guard try RelativePointerCalibration.storageSnapshot(host: host, screenID: profileScreenID) == originalFiles
