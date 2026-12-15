@@ -110,6 +110,13 @@ enum CaptureScreenMapping {
         return current
     }
 
+    static func needsKnownSingleDeviceProfileCheck(
+        sourceID: String, sourceCount: Int, hasFrame: Bool, profileUDID: String?, knownUDID: @autoclosure () -> String?
+    ) -> Bool {
+        sourceCount == 1 && hasFrame && profileUDID == nil
+            && USBValeriaConfigurator.isOpaqueCaptureUUID(sourceID) && knownUDID() != nil
+    }
+
     /// Opaque capture UUIDs can be compared against an exact USB screenshot
     /// only while one source and one physical phone are in the same verification
     /// snapshot. This is a candidate, never a direct route or admission proof.

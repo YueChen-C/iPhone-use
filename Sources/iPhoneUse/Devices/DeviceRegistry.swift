@@ -266,12 +266,13 @@ final class DeviceRegistry {
                 pointer["host"] = host.uuidString
                 let context = calibrationFailureContext(
                     for: device.screen, host: host, session: deviceInput.session,
-                    route: USBInputController.shared.generation(device.id))
+                    route: cached.routeGeneration ?? USBInputController.shared.generation(device.id))
                 let (adaptation, startFailure): ([String: Any]?, String?) = lock.withLock {
-                    guard let context else { return (nil, nil) }
-                    return (calibrationJobs.status(screenID: device.id, identity: .init(
-                        screenID: device.id, host: context.host, session: context.session)),
-                        calibrationStartFailures.reason(for: context))
+                    let adaptation = deviceInput.session.flatMap { session in
+                        calibrationJobs.status(screenID: device.id, identity: .init(
+                            screenID: device.id, host: host, session: session))
+                    }
+                    return (adaptation, calibrationStartFailures.reason(for: context))
                 }
                 if let automaticCalibration = Self.automaticCalibrationStatus(
                     adaptation: adaptation, startFailure: startFailure,
@@ -282,7 +283,12 @@ final class DeviceRegistry {
                 }
                 info["pointer"] = pointer
             } else {
-                info["pointer"] = ["state": "unpaired"]
+                let context = calibrationFailureContext(for: device.screen, host: nil, session: nil,
+                    route: USBInputController.shared.generation(device.id))
+                let reason = lock.withLock { calibrationStartFailures.reason(for: context) }
+                var pointer: [String: Any] = ["state": "unpaired"]
+                if let reason { pointer["automaticCalibration"] = ["state": "not_started", "reason": reason] }
+                info["pointer"] = pointer
             }
             return info
         }
@@ -305,10 +311,9 @@ final class DeviceRegistry {
 
     private func calibrationFailureContext(
         for screen: ScreenCaptureSession, host: UUID?, session: UUID?, route: UUID
-    ) -> PointerCalibrationStartFailures.Context? {
-        guard let host, let session else { return nil }
-        return .init(screenID: screen.id, source: screen.sourceInstanceID, run: screen.captureRun,
-            route: route, host: host, session: session)
+    ) -> PointerCalibrationStartFailures.Context {
+        .init(screenID: screen.id, source: screen.sourceInstanceID, run: screen.captureRun,
+            route: route, host: session == nil ? nil : host, session: session)
     }
 
     /// Connected Bluetooth hosts that no present screen is matched to.
@@ -346,31 +351,12 @@ final class DeviceRegistry {
             unmatchedScreenCount: devices.filter { $0.host == nil }.count,
             unmatchedHostCount: unmatchedHostCount, probeFailure: probeFailure,
             probeHitCount: probeHitCount, commitRejected: found.isEmpty && probeHitCount > 0)
-        let reason: String
-        switch phase {
-        case "matched": reason = "One or more new associations were committed."
-        case "waiting_for_display_identity":
-            reason = "Capture identity is not ready for Bluetooth association; inspect capture.identityState."
-        case "no_capture_screens": reason = "No eligible USB capture screen is currently available."
-        case "waiting_for_capture_frames": reason = "At least one eligible screen has not produced a current frame."
-        case "no_connected_bluetooth_hosts": reason = "No Bluetooth host is currently connected."
-        case "waiting_for_pointer_subscription": reason = "Connected hosts have no subscribed pointer report channel yet."
-        case "no_unmatched_pair": reason = "There is no unmatched screen/host pair to add; existing associations remain in devices."
-        case "waiting_for_fresh_capture_frame": reason = "The probe did not receive a new frame after the Bluetooth input drain boundary."
-        case "waiting_for_bluetooth_drain": reason = "Bluetooth input reports remained queued; the probe stopped without sampling a stale frame."
-        case "probe_cancelled": reason = "The probe was cancelled by foreground input or a capture topology change."
-        case "bluetooth_session_changed": reason = "The Bluetooth connection session changed before the probe completed."
-        case "probe_unavailable": reason = "The pointer probe could not complete; inspect device lock state and probe logs."
-        case "no_unique_motion_trajectory": reason = "No unique reversible pointer trajectory was observed on one eligible screen."
-        case "association_commit_rejected": reason = "A probe observed motion, but its association failed a session, identity, or pairing recheck."
-        default:
-            reason = "No new association was committed; a visual probe may not have run in this matching round."
-        }
+        let strings = StringsAPI.current
         return [
             "phase": phase,
-            "reason": reason,
+            "reason": strings.matchReason(phase),
             "probeRequested": probeRequested,
-            "probePolicy": "New associations always require motion proof; normal matching preserves healthy verified associations, while force:true requests rematching.",
+            "probePolicy": strings.matchProbePolicy,
             "probeStage": probeFailure ?? (probeHitCount > 0 ? "motion_observed_commit_recheck" : "not_observed"),
             "newMatches": found.count,
             "eligibleScreens": screens.count,
@@ -440,13 +426,14 @@ final class DeviceRegistry {
     }
 
     private func inputSnapshot(for host: UUID, screen: ScreenCaptureSession?) -> CachedInput {
+        // Resolve the profile before taking the input cache lock to avoid nesting it with the manager lock.
+        let calibrationID = screen.flatMap { profileIdentity(for: $0) }
         return inputLock.withLock {
             // Serialize the session snapshot with cache access so a delayed old
             // session cannot replace a newer DeviceInput and split the input queues.
             let session = HIDPeripheral.shared.connectionSession(for: host)
             let screenID = screen?.id
             let routeGeneration = screenID.map { USBInputController.shared.generation($0) }
-            let calibrationID = screen.flatMap { profileIdentity(for: $0) }
             let screenSize = screen?.size
             let (orientation, absoluteSize) = lock.withLock {
                 () -> (RelativePointerScreenMatcher.Orientation?, CGSize?) in
@@ -623,10 +610,9 @@ final class DeviceRegistry {
     /// Choose the coordinate mode from observed landings on the exact capture
     /// selected when the button was pressed, not the iOS version or saved curve.
     func recalibrate(_ device: Device, completion: @escaping (Result<PointerRecalibrationResult, Error>) -> Void) {
-        let route = USBInputController.shared.generation(device.id)
-        matchQueue.async {
+        withManualBluetoothAssociation(for: device) { result, route in
             do {
-                let current = try self.ensureBluetoothAssociation(for: device, route: route)
+                let current = try result.get()
                 if case .rejected(let reason) = self.startPointerCalibration(
                     current, retry: true, mode: .recalibrate, expectedRoute: route, completion: completion)
                 {
@@ -639,13 +625,10 @@ final class DeviceRegistry {
     }
 
     func retryBluetoothAssociation(_ device: Device, completion: @escaping (Result<Void, Error>) -> Void) {
-        let route = USBInputController.shared.generation(device.id)
-        matchQueue.async {
+        withManualBluetoothAssociation(for: device) { result, route in
             do {
-                let current = try self.ensureBluetoothAssociation(for: device, route: route)
-                if USBInputController.shared.permitsBLE(current.id, generation: route) {
-                    self.automaticallyCalibrate(current)
-                }
+                let current = try result.get()
+                _ = self.startPointerCalibration(current, retry: false, mode: .automatic, expectedRoute: route)
                 completion(.success(()))
             } catch {
                 completion(.failure(error))
@@ -653,17 +636,44 @@ final class DeviceRegistry {
         }
     }
 
+    private func withManualBluetoothAssociation(
+        for device: Device, completion: @escaping (Result<Device, Error>, UUID) -> Void
+    ) {
+        let route = USBInputController.shared.generation(device.id)
+        let run = device.screen.captureRun
+        guard USBInputController.shared.permitsBLE(device.id, generation: route),
+            device.lockState != .suspected, device.lockState != .paused
+        else {
+            matchQueue.async { completion(.failure(BluetoothMatchRetryError.unavailable), route) }
+            return
+        }
+        let expectedSession = device.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) }
+        ScreenCaptureManager.shared.recheckSingleDeviceProfile(for: device.screen, run: run) {
+            self.matchQueue.async {
+                completion(Result {
+                    try self.ensureBluetoothAssociation(for: device, route: route, run: run, expectedSession: expectedSession)
+                }, route)
+            }
+        }
+    }
+
     /// A manual recovery works even if the automatic retry budget has run
     /// out. It does not reset that budget or force a rematch on other phones.
-    private func ensureBluetoothAssociation(for device: Device, route: UUID) throws -> Device {
+    private func ensureBluetoothAssociation(for device: Device, route: UUID, run: UInt64, expectedSession: UUID?) throws -> Device {
         dispatchPrecondition(condition: .onQueue(matchQueue))
         let manager = ScreenCaptureManager.shared
         let devices = all()
-        guard let current = devices.first(where: { $0.screen === device.screen }),
+        // Publishing a profile can replace the screen object within the same run.
+        guard let current = devices.first(where: {
+            $0.id == device.id && $0.screen.sourceInstanceID == device.screen.sourceInstanceID
+                && $0.screen.captureRun == run && $0.screen.associationIdentity == device.screen.associationIdentity
+                && $0.screen.expectedSize == device.screen.expectedSize
+        }),
             USBInputController.shared.permitsBLE(current.id, generation: route),
             current.lockState != .suspected, current.lockState != .paused,
             manager.permitsPointerAssociation(for: current.screen), current.screen.size != nil,
-            device.host == nil || device.host == current.host
+            device.host == nil || (device.host == current.host && expectedSession != nil
+                && current.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) } == expectedSession)
         else { throw BluetoothMatchRetryError.unavailable }
         if current.host != nil { return current }
         guard current.bluetoothState == .unmatched else { throw BluetoothMatchRetryError.unavailable }
@@ -707,52 +717,60 @@ final class DeviceRegistry {
         let context = calibrationFailureContext(
             for: device.screen, host: device.host,
             session: device.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) }, route: routeGeneration)
-        func record(_ outcome: PointerCalibrationAdmission) -> PointerCalibrationAdmission {
-            if let context {
-                lock.withLock {
-                    calibrationStartFailures.record(
-                        outcome, for: context, measuring: calibrationJobs.isRunning(screenID: device.id))
-                }
+        let strings = StringsAPI.current
+        func record(_ outcome: PointerCalibrationAdmission, for failureContext: PointerCalibrationStartFailures.Context)
+            -> PointerCalibrationAdmission
+        {
+            lock.withLock {
+                calibrationStartFailures.record(
+                    outcome, for: failureContext, measuring: calibrationJobs.isRunning(screenID: device.id))
             }
             return outcome
         }
-        func rejected(_ reason: String) -> PointerCalibrationAdmission { record(.rejected(reason)) }
+        func rejected(_ reason: String) -> PointerCalibrationAdmission { record(.rejected(reason), for: context) }
         guard USBInputController.shared.permitsBLE(device.id, generation: routeGeneration) else {
-            return rejected("Pointer calibration requires this device to use the Bluetooth input route.")
+            return rejected(strings.calibrationRequiresBluetooth)
         }
         guard device.lockState != .suspected, device.lockState != .paused else {
-            return rejected("The iPhone is locked or its screen state is uncertain; unlock it and retry calibration.")
+            return rejected(strings.calibrationRequiresUnlockedScreen)
         }
         guard ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen) else {
-            return rejected("USB display identity is not confirmed, so pointer calibration was not started.")
+            return rejected(strings.calibrationRequiresDisplayIdentity)
         }
         guard let host = device.host else {
-            return rejected("No matched Bluetooth host is available for pointer calibration.")
+            return rejected(device.bluetoothState == .disconnected
+                ? strings.calibrationSessionNotEstablished : strings.calibrationRequiresMatchedHost)
         }
         guard let size = device.screen.size, size.width <= 4096, size.height <= 4096 else {
-            return rejected("A current USB capture frame with supported dimensions is required for pointer calibration.")
+            return rejected(strings.calibrationRequiresFrame)
         }
+        guard let expectedSession = context.session else { return rejected(strings.calibrationSessionNotEstablished) }
         // The capture route publishes identity evidence before calibration can use it.
         let cached = inputSnapshot(for: host, screen: device.screen)
         let input = cached.input
-        guard input.isCurrentSession, let session = input.session, session == context?.session else {
-            return rejected("The Bluetooth session changed before pointer calibration could start.")
+        let currentSession = HIDPeripheral.shared.connectionSession(for: host)
+        guard input.session == expectedSession, currentSession == expectedSession else {
+            // Report the failed start in the session that status will now see.
+            let currentContext = context.withSession(host: host, session: currentSession)
+            return record(.rejected(strings.calibrationSessionChanged), for: currentContext)
         }
+        guard !input.isRetired else { return rejected(strings.calibrationRetryUnavailable) }
+        let session = expectedSession
         if mode == .automatic, input.calibration == nil, !input.needsCalibration {
-            return record(.alreadyAbsolute)
+            return record(.alreadyAbsolute, for: context)
         }
         guard let profileScreenID = cached.profileScreenID else {
-            return rejected(StringsAPI.current.physicalIdentityUnresolved)
+            return rejected(strings.physicalIdentityUnresolved)
         }
         let reuseSavedRelative = mode.reusesExisting && input.calibration?.matches(size) == true && !input.needsCalibration
         let absoluteReady = mode.prefersAbsolute
             && HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session)
         if reuseSavedRelative, !absoluteReady {
-            return record(.reused)
+            return record(.reused, for: context)
         }
         let reportReady = absoluteReady || HIDPeripheral.shared.isReady(report: .relativeMouse, host: host, session: session)
         guard reportReady else {
-            return rejected("The Bluetooth pointer report is not subscribed yet; reconnect AssistiveTouch and retry.")
+            return rejected(strings.calibrationRequiresPointerSubscription)
         }
         let identityConfirmed = {
             let manager = ScreenCaptureManager.shared
@@ -761,22 +779,22 @@ final class DeviceRegistry {
         // Restricted fallback matching proves motion ownership, but cannot
         // justify rewriting a template under an unconfirmed physical USB ID.
         guard !mode.savesProfile || identityConfirmed() else {
-            return rejected("The display-to-USB identity is not independently verified; calibration will not write a profile.")
+            return rejected(strings.calibrationRequiresVerifiedProfileIdentity)
         }
         let identity = PointerCalibrationJobs.Identity(screenID: device.id, host: host, session: session)
         let activity = input.inputActivitySequence
         let began = lock.withLock { () -> (Bool, String?) in
             guard pairings[device.id] == host else {
-                return (false, "The Bluetooth pairing changed before pointer calibration could start.")
+                return (false, strings.calibrationPairingChanged)
             }
             guard calibrationJobs.begin(identity, retry: retry, mode: mode, reuseSavedRelative: reuseSavedRelative) else {
-                return (false, "Pointer calibration is already running or this automatic retry is not currently permitted.")
+                return (false, strings.calibrationRetryUnavailable)
             }
             calibrationStartFailures.clear(screenID: device.id)
             return (true, nil)
         }
         guard began.0 else {
-            let reason = began.1 ?? "Pointer calibration could not start."
+            let reason = began.1 ?? strings.calibrationStartFailed
             // Periodic polling must not replace the previous job's result.
             return retry ? rejected(reason) : .rejected(reason)
         }
@@ -980,10 +998,10 @@ final class DeviceRegistry {
     private func scheduleAutomaticCalibrations() {
         let devices = all()
         let sessions = currentHostSessions()
-        let contexts = Dictionary(uniqueKeysWithValues: devices.compactMap { device in
-            calibrationFailureContext(
+        let contexts = Dictionary(uniqueKeysWithValues: devices.map { device in
+            (device.id, calibrationFailureContext(
                 for: device.screen, host: device.host, session: device.host.flatMap { sessions[$0] },
-                route: USBInputController.shared.generation(device.id)).map { (device.id, $0) }
+                route: USBInputController.shared.generation(device.id)))
         })
         lock.withLock { calibrationStartFailures.retain(contexts) }
         for device in devices where device.host != nil { automaticallyCalibrate(device) }
@@ -1823,7 +1841,7 @@ final class DeviceRegistry {
     ) -> [CaptureProbeObservation]? {
         var observations: [CaptureProbeObservation] = []
         observations.reserveCapacity(screens.count)
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.75
+        let deadline = ProcessInfo.processInfo.systemUptime + CaptureFrameFreshness.probeWaitBudget
         for screen in screens {
             let key = ObjectIdentifier(screen)
             guard let expectedRun = expectedCaptureRuns[key], screen.captureRun == expectedRun,

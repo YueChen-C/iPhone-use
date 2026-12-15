@@ -52,8 +52,13 @@ struct PointerCalibrationStartFailures {
         let source: UUID
         let run: UInt64
         let route: UUID
-        let host: UUID
-        let session: UUID
+        let host: UUID?
+        let session: UUID?
+
+        func withSession(host: UUID?, session: UUID?) -> Self {
+            .init(screenID: screenID, source: source, run: run, route: route,
+                host: session == nil ? nil : host, session: session)
+        }
     }
 
     private var failures: [String: (context: Context, reason: String)] = [:]

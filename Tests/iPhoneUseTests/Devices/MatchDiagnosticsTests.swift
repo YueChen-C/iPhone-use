@@ -36,4 +36,14 @@ final class MatchDiagnosticsTests: XCTestCase {
         XCTAssertEqual(phase(commitRejected: true), "association_commit_rejected")
         XCTAssertEqual(phase(newMatches: 1), "matched")
     }
+
+    func testFreshFrameAndSessionDiagnosticsHaveLocalizedDistinctReasons() {
+        let waiting = phase(probeFailure: "waiting_for_fresh_capture_frame")
+        let changed = phase(probeFailure: "session_changed")
+        for phase in [waiting, changed] {
+            XCTAssertNotEqual(StringsAPI.zh.matchReason(phase), StringsAPI.en.matchReason(phase))
+            XCTAssertNotEqual(StringsAPI.zh.matchReason(phase), StringsAPI.zh.matchReason("association_not_added"))
+            XCTAssertNotEqual(StringsAPI.en.matchReason(phase), StringsAPI.en.matchReason("association_not_added"))
+        }
+    }
 }

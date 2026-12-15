@@ -73,4 +73,28 @@ final class AutomaticCalibrationStatusTests: XCTestCase {
         failures.retain([context.screenID: nextRun])
         XCTAssertNil(failures.reason(for: context))
     }
+
+    func testMissingSessionFailureIsVisibleWhileUnpairedAndClearsOnReconnect() {
+        let strings = StringsAPI.zh
+        let noSession = context.withSession(host: context.host, session: nil)
+        let unpaired = context.withSession(host: nil, session: nil)
+        var failures = PointerCalibrationStartFailures()
+        failures.record(.rejected(strings.calibrationSessionNotEstablished), for: noSession)
+        failures.retain([context.screenID: unpaired])
+        XCTAssertEqual(failures.reason(for: unpaired), strings.calibrationSessionNotEstablished)
+        XCTAssertNil(failures.reason(for: context))
+        XCTAssertNotEqual(strings.calibrationSessionNotEstablished, strings.calibrationSessionChanged)
+    }
+
+    func testSessionChangeDuringAdmissionIsReportedOnTheObservedSessionOnly() {
+        let replacement = context.withSession(host: context.host, session: UUID())
+        let reason = StringsAPI.en.calibrationSessionChanged
+        var failures = PointerCalibrationStartFailures()
+        failures.record(.rejected(reason), for: replacement)
+        let status = DeviceRegistry.automaticCalibrationStatus(adaptation: nil, startFailure: failures.reason(for: replacement),
+            needsCalibration: true, hasPhysicalIdentity: true)
+        XCTAssertEqual(status?["state"] as? String, "not_started")
+        XCTAssertEqual(status?["reason"] as? String, reason)
+        XCTAssertNil(failures.reason(for: context))
+    }
 }

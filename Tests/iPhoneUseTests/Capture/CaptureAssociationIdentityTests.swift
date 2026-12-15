@@ -78,6 +78,23 @@ final class CaptureContinuityTests: XCTestCase {
             knownUDID: nil, topology: multiple))
     }
 
+    func testManualProfileRecheckRequiresOneUnresolvedOpaqueSourceWithAFrameAndKnownBinding() {
+        let opaque = "A1B2C3D4-E5F6-4789-ABCD-0123456789AB"
+        let udid = "00008030-00001234ABCDEF00"
+        func needsCheck(id: String = opaque, sources: Int = 1, frame: Bool = true,
+            profile: String? = nil, binding: String? = udid) -> Bool
+        {
+            CaptureScreenMapping.needsKnownSingleDeviceProfileCheck(sourceID: id, sourceCount: sources,
+                hasFrame: frame, profileUDID: profile, knownUDID: binding)
+        }
+        XCTAssertTrue(needsCheck())
+        XCTAssertFalse(needsCheck(sources: 2))
+        XCTAssertFalse(needsCheck(frame: false))
+        XCTAssertFalse(needsCheck(profile: udid))
+        XCTAssertFalse(needsCheck(binding: nil))
+        XCTAssertFalse(needsCheck(id: udid))
+    }
+
     func testRepeatedPeerReattachKeepsProvenSameSizeRoute() {
         let sizes = ["A": twelve, "B": twelve]
         let proven = ["A": a, "B": b]

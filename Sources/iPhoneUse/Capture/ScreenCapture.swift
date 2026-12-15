@@ -569,6 +569,30 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
         scheduleIdentityVerification(generation: job.0, sources: job.1)
     }
 
+    /// Manual pointer actions wait for the targeted check before using a profile.
+    /// Keep screenshot work on the identity queue and recheck after joining it.
+    func recheckSingleDeviceProfile(for screen: ScreenCaptureSession, run: UInt64, completion: @escaping () -> Void) {
+        func pendingCheck() -> (UInt64, [String: ScreenCaptureSource])? {
+            lock.withLock {
+                guard !isStopped, verificationState == .singleDevice,
+                    screens[screen.id] === screen, screen.displayIdentityConfirmed, screen.captureRun == run,
+                    needsSingleDeviceProfileVerification()
+                else { return nil }
+                return (identityGeneration, sources)
+            }
+        }
+        guard pendingCheck() != nil else {
+            completion()
+            return
+        }
+        identityQueue.async {
+            if let (generation, sources) = pendingCheck() {
+                self.verifyIdentity(generation: generation, sources: sources, recoveryAttempt: 0, expectedSingleDeviceRun: run)
+            }
+            completion()
+        }
+    }
+
     private func refresh() {
         let request: (lifecycle: UInt64, revision: UInt64, confirmedEntries: [String: UInt64])? = lock.withLock {
             guard !isStopped else { return nil }
@@ -1028,14 +1052,15 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
     /// if its serial is unavailable. An explicit matching request can confirm
     /// a historical binding through the existing verifier.
     private func needsSingleDeviceProfileVerification() -> Bool {
-        guard sources.count == 1, let (id, source) = sources.first, source.hasFrame,
-            screens[id]?.profileScreenID == nil, USBValeriaConfigurator.isOpaqueCaptureUUID(id)
-        else { return false }
-        return USBPhysicalIdentity.shared.knownUDID(for: id) != nil
+        guard let (id, source) = sources.first else { return false }
+        return CaptureScreenMapping.needsKnownSingleDeviceProfileCheck(
+            sourceID: id, sourceCount: sources.count, hasFrame: source.hasFrame,
+            profileUDID: screens[id]?.profileScreenID, knownUDID: USBPhysicalIdentity.shared.knownUDID(for: id))
     }
 
     private func verifyIdentity(
-        generation: UInt64, sources: [String: ScreenCaptureSource], recoveryAttempt: Int
+        generation: UInt64, sources: [String: ScreenCaptureSource], recoveryAttempt: Int,
+        expectedSingleDeviceRun: UInt64? = nil
     ) {
         let isCurrent = { self.lock.withLock { !self.isStopped && self.identityGeneration == generation } }
         let snapshot = lock.withLock {
@@ -1049,6 +1074,9 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
             result[id] = USBPhysicalIdentity.shared.knownUDID(for: id)
         }
         let runs = sources.mapValues(\.captureRun)
+        if let expectedSingleDeviceRun {
+            guard runs.count == 1, runs.values.first == expectedSingleDeviceRun else { return }
+        }
         let sizes = sources.compactMapValues(\.size)
         let reserved = Set(retained.values)
         var evidence = CaptureIdentityVerifier.Evidence()
@@ -1288,7 +1316,7 @@ final class ScreenCaptureSession {
     func pairingObservation(
         width: Int, height: Int, includeFullResolution: Bool,
         afterSequence: UInt64, afterReceivedAt: TimeInterval, expectedCaptureRun: UInt64,
-        timeout: TimeInterval = 0.75
+        timeout: TimeInterval = CaptureFrameFreshness.probeWaitBudget
     ) -> CaptureProbeObservation? {
         guard timeout.isFinite, timeout >= 0 else { return nil }
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
@@ -1318,9 +1346,12 @@ struct CaptureProbeObservation {
 }
 
 enum CaptureFrameFreshness {
+    static let probeWaitBudget: TimeInterval = 0.75
+    static let maximumProbeFrameAge: TimeInterval = 1
+
     static func isUsable(
         sequence: UInt64, after previous: UInt64, receivedAt: TimeInterval,
-        now: TimeInterval, maximumAge: TimeInterval = 1, afterReceivedAt: TimeInterval? = nil
+        now: TimeInterval, maximumAge: TimeInterval = maximumProbeFrameAge, afterReceivedAt: TimeInterval? = nil
     ) -> Bool {
         sequence > previous && receivedAt.isFinite && now.isFinite && maximumAge.isFinite
             && maximumAge >= 0 && receivedAt <= now && now - receivedAt <= maximumAge
