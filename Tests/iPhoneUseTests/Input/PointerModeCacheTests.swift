@@ -39,22 +39,48 @@ final class PointerModeCacheTests: XCTestCase {
         XCTAssertEqual(PointerModeCache.load(udid: phone, directory: directory)?.mode, .relative)
     }
 
-    func testUpgradeOrBuildChangeNeedsOneSuccessfulVerificationNotJustAMotionMatch() throws {
-        for mode in [PointerModeCache.Mode.absolute, .relative] {
-            for system in [updated, IOSSystemVersion(version: original.version, build: "19E242"),
-                           IOSSystemVersion(version: "26.0", build: nil)] {
-                try PointerModeCache.save(mode, udid: phone, system: original, directory: directory)
-                func decision() -> PointerModeCache.Decision {
-                    PointerModeCache.decision(record: .load(udid: phone, directory: directory), system: system, usableCurve: true)
-                }
-                XCTAssertEqual(decision(), .systemChanged)
-                try PointerModeCache.adoptRelative(udid: phone, system: system, directory: directory)
-                XCTAssertEqual(decision(), .systemChanged, "Matching alone did not check gain")
-                try PointerModeCache.save(.relative, udid: phone, system: system, directory: directory)
-                XCTAssertEqual(decision(), .relative)
-                XCTAssertFalse(decision().probes(reports: [.absolutePointer, .relativeMouse]).absolute)
+    private var systemChanges: [IOSSystemVersion] {
+        [updated, .init(version: original.version, build: "19E242"), .init(version: "26.0", build: nil)]
+    }
+
+    func testAbsoluteModeSurvivesSystemChangesEvenWithAnOldRelativeCurve() throws {
+        try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
+        for system in systemChanges {
+            for usableCurve in [false, true] {
+                let decision = PointerModeCache.decision(record: .load(udid: phone, directory: directory),
+                    system: system, usableCurve: usableCurve)
+                XCTAssertEqual(decision, .absolute)
+                XCTAssertFalse(decision.probes(reports: [.absolutePointer, .relativeMouse]).relative)
+                XCTAssertFalse(decision.probes(reports: [.relativeMouse]).relative)
             }
         }
+    }
+
+    func testRelativeModeNeedsOneSuccessfulVerificationAfterSystemChange() throws {
+        for system in systemChanges {
+            try PointerModeCache.save(.relative, udid: phone, system: original, directory: directory)
+            func decision() -> PointerModeCache.Decision {
+                PointerModeCache.decision(record: .load(udid: phone, directory: directory), system: system, usableCurve: true)
+            }
+            XCTAssertEqual(decision(), .systemChanged)
+            XCTAssertTrue(decision().probes(reports: [.absolutePointer, .relativeMouse]).absolute)
+            try PointerModeCache.adoptRelative(udid: phone, system: system, directory: directory)
+            XCTAssertEqual(decision(), .systemChanged, "Matching alone did not check gain")
+            try PointerModeCache.save(.relative, udid: phone, system: system, directory: directory)
+            XCTAssertEqual(decision(), .relative)
+            XCTAssertFalse(decision().probes(reports: [.absolutePointer, .relativeMouse]).absolute)
+        }
+    }
+
+    func testRelativePhoneThatGainsAbsoluteSupportSkipsLaterUpgradeChecks() throws {
+        try curve().saveVerified(directory: directory, system: original)
+        let previous = PointerModeCache.load(udid: phone, directory: directory)
+        XCTAssertEqual(PointerModeCache.decision(record: previous, system: updated, usableCurve: true), .systemChanged)
+        try PointerModeCache.save(.absolute, udid: phone, system: updated, directory: directory)
+        let next = IOSSystemVersion(version: "26.0", build: nil)
+        try PointerModeCache.adoptRelative(udid: phone, system: next, directory: directory)
+        let promoted = PointerModeCache.load(udid: phone, directory: directory)
+        XCTAssertEqual(PointerModeCache.decision(record: promoted, system: next, usableCurve: true), .absolute)
     }
 
     func testUnknownVersionDoesNotEraseLastKnownSystemOrInventAnUpgrade() throws {

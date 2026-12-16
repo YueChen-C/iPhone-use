@@ -35,8 +35,9 @@ struct PointerModeCache: Codable, Equatable {
     }
 
     static func decision(record: Self?, system: IOSSystemVersion?, usableCurve: Bool) -> Decision {
-        if let previous = record?.system, let system, previous.differs(from: system) { return .systemChanged }
+        // Only relative devices need to check whether a new OS gained absolute support.
         if record?.mode == .absolute { return .absolute }
+        if let previous = record?.system, let system, previous.differs(from: system) { return .systemChanged }
         // Also migrate pre-cache installations, but not broken or rotated profiles.
         return usableCurve ? .relative : .discover
     }
