@@ -115,12 +115,16 @@ final class PointerModeCacheTests: XCTestCase {
         let host = UUID(), session = UUID()
         try curve(host: host).saveVerified(directory: directory, system: original)
         var reports: [ReportID] = []
+        var presses = 0
         func snapshot(_ inspection: USBInputController.PointerSystem) -> (DeviceRegistry.PointerProfile, DeviceInput) {
             let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
                 liveAbsoluteSize: nil, returningToBLE: false, inspection: inspection, directory: directory)
             let input = DeviceInput(host: host, session: session, calibration: profile.calibration,
                 calibrationRequired: profile.calibrationRequired, requiresSystemVerification: profile.requiresSystemVerification,
-                screenSize: { self.size }, sleep: { _ in }, reportSender: { id, _ in reports.append(id) },
+                screenSize: { self.size }, sleep: { _ in }, reportSender: { id, bytes in
+                    reports.append(id)
+                    if id == .relativeMouse && bytes.first == 1 { presses += 1 }
+                },
                 reportReadiness: { _, _, _ in true })
             return (profile, input)
         }
@@ -132,14 +136,39 @@ final class PointerModeCacheTests: XCTestCase {
             XCTAssertEqual(response?["state"], "not_started")
             XCTAssertEqual(response?["reason"], StringsAPI.current.calibrationCheckingSystem)
         }
+        let capture = NSObject(), now = Date()
+        func connection(_ profile: DeviceRegistry.PointerProfile) -> ControlDeviceBinding.Connection {
+            .init(deviceID: phone, captureID: ObjectIdentifier(capture), host: host, session: session,
+                profileID: phone, inspection: profile.inspection)
+        }
         for version in [original, updated, nil] {
+            var window = ControlDeviceBinding(deviceID: phone)
+            window.start()
+            XCTAssertTrue(window.observe(connection(checking)))
+            let initial = try XCTUnwrap(window.beginInputRequest(at: now))
+            XCTAssertTrue(window.finishInputRequest(initial, host: host, session: session, isCurrentSession: true))
+            XCTAssertThrowsError(try blocked.tap(x: 0.3, y: 0.5))
             let (finished, input) = snapshot(.finished(version))
+            XCTAssertFalse(blocked.isRetired)
+            XCTAssertTrue(window.observe(connection(finished)))
+            let refresh = try XCTUnwrap(window.beginInputRequest(at: now))
+            XCTAssertTrue(window.finishInputRequest(refresh, host: host, session: session, isCurrentSession: true))
+            XCTAssertFalse(window.observe(connection(finished)))
             XCTAssertNotEqual(finished.inspection, checking.inspection)
             XCTAssertEqual(input.isPointerReady, version != updated)
             let response = finished.admission(.automatic, input: input, size: size)?.response(screenID: phone)
             XCTAssertEqual(response?["state"], version == updated ? nil : "reused")
             XCTAssertFalse(blocked.isPointerReady, "An old window reference must not become ready")
             XCTAssertTrue(reports.isEmpty, "No input may be replayed when the inspection finishes")
+            if version == updated {
+                XCTAssertThrowsError(try input.tap(x: 0.5, y: 0.5))
+                XCTAssertTrue(reports.isEmpty)
+            } else {
+                try input.tap(x: 0.5, y: 0.5)
+                XCTAssertEqual(presses, 1, "Only the fresh click may be sent")
+            }
+            reports.removeAll()
+            presses = 0
         }
     }
 

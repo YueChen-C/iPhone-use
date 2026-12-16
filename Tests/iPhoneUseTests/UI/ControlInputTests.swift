@@ -271,12 +271,39 @@ final class ControlDeviceBindingTests: XCTestCase {
         var binding = startedBinding()
         let request = try XCTUnwrap(binding.beginInputRequest(at: now))
         let reconnect = ControlDeviceBinding.Connection(
-            deviceID: "usb-A", captureID: ObjectIdentifier(reconnectedCapture), host: host, session: session)
+            deviceID: "usb-A", captureID: ObjectIdentifier(reconnectedCapture), host: host, session: session,
+            profileID: nil, inspection: .finished(nil))
 
         XCTAssertTrue(binding.observe(reconnect))
         XCTAssertNil(binding.beginInputRequest(at: now))
         XCTAssertFalse(binding.finishInputRequest(request, host: host, session: session, isCurrentSession: true))
         XCTAssertEqual(binding.beginInputRequest(at: now)?.connection, reconnect)
+    }
+
+    func testInspectionCompletionRejectsLateWindowInputAndRetriesWithoutThrottle() throws {
+        for version in [IOSSystemVersion(version: "15.4", build: "19E241"), nil] {
+            var binding = startedBinding()
+            let checking = connection(profileID: "phone", inspection: .checking)
+            let ready = connection(profileID: "phone", inspection: .finished(version))
+            XCTAssertTrue(binding.observe(checking))
+            let stale = try XCTUnwrap(binding.beginInputRequest(at: now))
+            XCTAssertFalse(binding.observe(checking))
+            XCTAssertTrue(binding.observe(ready))
+            XCTAssertNil(binding.beginInputRequest(at: now), "Only one lookup can be in flight")
+            XCTAssertFalse(binding.finishInputRequest(stale, host: host, session: session, isCurrentSession: true))
+            let current = try XCTUnwrap(binding.beginInputRequest(at: now))
+            XCTAssertEqual(current.connection, ready)
+            XCTAssertTrue(binding.finishInputRequest(current, host: host, session: session, isCurrentSession: true))
+            XCTAssertFalse(binding.observe(ready), "Steady frames must not rebind the input")
+        }
+    }
+
+    func testProfilePublicationInvalidatesInputEvenWhenNeitherVersionIsKnown() {
+        var binding = startedBinding()
+        let published = connection(profileID: "phone", inspection: .finished(nil))
+        XCTAssertTrue(binding.observe(published))
+        XCTAssertFalse(binding.observe(published))
+        XCTAssertTrue(binding.observe(connection()))
     }
 
     func testBluetoothReconnectAndHostRematchInvalidatePendingInput() throws {
@@ -361,10 +388,11 @@ final class ControlDeviceBindingTests: XCTestCase {
     }
 
     private func connection(
-        deviceID: String = "usb-A", host: UUID? = nil, session: UUID? = nil
+        deviceID: String = "usb-A", host: UUID? = nil, session: UUID? = nil,
+        profileID: String? = nil, inspection: USBInputController.PointerSystem = .finished(nil)
     ) -> ControlDeviceBinding.Connection {
         ControlDeviceBinding.Connection(
             deviceID: deviceID, captureID: ObjectIdentifier(capture), host: host ?? self.host,
-            session: session ?? self.session)
+            session: session ?? self.session, profileID: profileID, inspection: inspection)
     }
 }
