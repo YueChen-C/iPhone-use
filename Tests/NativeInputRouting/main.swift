@@ -67,6 +67,21 @@ if mode == "launch-usb" {
     exit(0)
 }
 if mode == "version-gate" {
+    let id = "00008101-0018242C3400001E"
+    let first = Device(id: id, screen: ScreenCaptureSession())
+    _ = try controller.checkSelection(.ble, id: id)
+    for _ in 0..<5 { controller.captureDidChange() }
+    try wait("BLE inspection missing") { !controller.pointerSystem(for: first.screen, udid: id).pending }
+    for _ in 0..<10 {
+        try require(controller.pointerSystem(for: first.screen, udid: id).version?.version == "26.5"
+            && controller.selected(id) == .ble, "version read changed explicit BLE route")
+    }
+    try require(DDIReviewClient.inspections(id) == 1, "unexpected repeat inspection")
+    let second = Device(id: id, screen: ScreenCaptureSession())
+    controller.captureDidChange()
+    try wait("new attachment did not refresh") { !controller.pointerSystem(for: second.screen, udid: id).pending }
+    try require(DDIReviewClient.inspections(id) == 2 && controller.pointerSystem(for: first.screen, udid: id).version == nil
+        && controller.pointerSystem(for: second.screen, udid: "other").version == nil, "stale version survived replacement")
     let root = ProcessInfo.processInfo.environment["INPUT_ROUTING_FIXTURE_ROOT"]!
     for (id, status) in [("ios15", 400), ("ios16", 400), ("unknown-version", 503), ("inspection-failure", 503)] {
         let device = Device(id: id, screen: ScreenCaptureSession()), host = UUID()

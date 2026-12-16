@@ -25,31 +25,23 @@ final class PointerCalibrationJobsTests: XCTestCase {
         }
     }
 
-    func testAutomaticCalibrationUsesSavedRelativeCurveWithoutMeasuringOnEachConnection() throws {
-        var attempts = 0
-        func measure() -> String { XCTFail("A usable saved curve avoids relative measurement"); return "unexpected" }
-        for absoluteAvailable in [false, true] {
-            let result = try PointerCalibrationMode.automatic.measure(
-                reuseSavedRelative: true,
-                verifyAbsolute: { attempts += 1; return absoluteAvailable }, measureRelative: measure)
-            switch (absoluteAvailable, result) {
-            case (true, .absolute), (false, .savedRelative): break
-            default: XCTFail("Expected absolute proof to take priority over the saved curve")
-            }
-        }
-        XCTAssertEqual(attempts, 2)
+    func testAutomaticCalibrationDoesNotRepeatDiscoveryAfterRelativeMatch() throws {
+        let result = try PointerCalibrationMode.automatic.measure(
+            relativeMatched: true, verifyAbsolute: { XCTFail("Already tested during matching"); return false },
+            measureRelative: { "verified" })
+        guard case .measuredRelative("verified") = result else { return XCTFail("Expected relative verification") }
     }
 
     func testExplicitRecheckMeasuresWhenAbsoluteFailsEvenWithSavedCurve() throws {
         let result = try PointerCalibrationMode.recalibrate.measure(
-            reuseSavedRelative: true, verifyAbsolute: { false }, measureRelative: { "replacement" })
+            relativeMatched: true, verifyAbsolute: { false }, measureRelative: { "replacement" })
         guard case .measuredRelative(let profile) = result else { return XCTFail("Expected a fresh measurement") }
         XCTAssertEqual(profile, "replacement")
     }
 
     func testVerifyOnlyKeepsTheRelativeMeasurementPath() throws {
         let result = try PointerCalibrationMode.verifyOnly.measure(
-            reuseSavedRelative: true,
+            relativeMatched: true,
             verifyAbsolute: {
                 XCTFail("verifyOnly measures the relative pointer without committing a mode change")
                 return true
@@ -59,17 +51,22 @@ final class PointerCalibrationJobsTests: XCTestCase {
         XCTAssertFalse(PointerCalibrationMode.verifyOnly.savesProfile)
     }
 
-    func testBackgroundAbsoluteProbeWithReusableCurveDoesNotRetryAfterInterruption() {
+    func testRelativeMotionIsScopedToOneBindingAndReplacedByAbsoluteProof() {
         var jobs = PointerCalibrationJobs()
-        let identity = PointerCalibrationJobs.Identity(screenID: "phone", host: UUID(), session: UUID())
-        XCTAssertTrue(jobs.begin(identity, retry: false, reuseSavedRelative: true, now: 0))
-        jobs.finish(identity, failure: "no fresh frame", now: 1)
-        XCTAssertFalse(jobs.shouldRetryOnUsableFrame(screenID: identity.screenID))
-        XCTAssertEqual(jobs.status(screenID: identity.screenID)?["automaticRetryPending"] as? Bool, false)
-        XCTAssertFalse(jobs.begin(identity, retry: false, reuseSavedRelative: true, now: 10))
-        let reconnected = PointerCalibrationJobs.Identity(
-            screenID: identity.screenID, host: identity.host, session: UUID())
-        XCTAssertTrue(jobs.begin(reconnected, retry: false, reuseSavedRelative: true, now: 11))
+        let id = PointerCalibrationJobs.Identity(screenID: "phone", host: UUID(), session: UUID())
+        let proof = PointerCalibrationJobs.MotionBinding(identity: id, capture: UUID(), routeGeneration: UUID(),
+            size: CGSize(width: 750, height: 1334))
+        jobs.recordRelative(proof)
+        XCTAssertTrue(jobs.matchedRelative(proof))
+        XCTAssertFalse(jobs.matchedRelative(.init(identity: id, capture: proof.capture,
+            routeGeneration: UUID(), size: proof.size)))
+        jobs.recordAbsolute(proof)
+        XCTAssertFalse(jobs.matchedRelative(proof))
+        XCTAssertTrue(jobs.usesAbsolute(proof))
+        jobs.recordRelative(proof)
+        XCTAssertFalse(jobs.usesAbsolute(proof))
+        jobs.invalidate(screenID: id.screenID)
+        XCTAssertFalse(jobs.matchedRelative(proof))
     }
 
     func testManualFailurePreservesExistingProofAndDoesNotMovePhoneAgainAutomatically() {
@@ -95,11 +92,14 @@ final class PointerCalibrationJobsTests: XCTestCase {
         let proof = PointerCalibrationJobs.AbsoluteProof(identity: id, capture: capture, routeGeneration: route, size: size)
         jobs.recordAbsolute(proof)
         XCTAssertTrue(jobs.usesAbsolute(proof))
+        XCTAssertTrue(jobs.absoluteBeforeRouteChange(.init(identity: id, capture: capture, routeGeneration: UUID(), size: size)))
+        XCTAssertFalse(jobs.absoluteBeforeRouteChange(.init(identity: id, capture: UUID(), routeGeneration: UUID(), size: size)))
         XCTAssertFalse(jobs.usesAbsolute(.init(identity: id, capture: UUID(), routeGeneration: route, size: size)))
         XCTAssertFalse(jobs.usesAbsolute(.init(identity: id, capture: capture, routeGeneration: UUID(), size: size)))
         XCTAssertFalse(jobs.usesAbsolute(.init(
             identity: id, capture: capture, routeGeneration: route, size: CGSize(width: 1334, height: 750))))
         let reconnected = PointerCalibrationJobs.Identity(screenID: id.screenID, host: id.host, session: UUID())
+        XCTAssertFalse(jobs.absoluteBeforeRouteChange(.init(identity: reconnected, capture: capture, routeGeneration: UUID(), size: size)))
         XCTAssertFalse(jobs.usesAbsolute(.init(identity: reconnected, capture: capture, routeGeneration: route, size: size)))
         jobs.invalidate(screenID: id.screenID)
         XCTAssertFalse(jobs.usesAbsolute(proof))

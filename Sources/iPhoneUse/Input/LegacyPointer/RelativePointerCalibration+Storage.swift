@@ -81,7 +81,7 @@ extension RelativePointerCalibration {
         return first
     }
 
-    private static var directoryURL: URL {
+    static var directoryURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("iPhoneUse/pointer-calibration", isDirectory: true)
     }
@@ -98,7 +98,8 @@ extension RelativePointerCalibration {
         }
         let template = screenFileURL(screenID: canonical, directory: root)
         let destination = fileURL(host: host, directory: root)
-        var urls = screenTemplateAliases(screenID: canonical, directory: root) + [destination]
+        let mode = PointerModeCache.fileURL(udid: canonical, directory: root)
+        var urls = screenTemplateAliases(screenID: canonical, directory: root) + [destination, mode]
         if !urls.contains(template) { urls.insert(template, at: 0) }
         if !FileManager.default.fileExists(atPath: template.path),
             FileManager.default.fileExists(atPath: root.path)
@@ -125,7 +126,8 @@ extension RelativePointerCalibration {
 
     /// Called only after native motion and target verification. Preserve both
     /// previous files if either write fails; failed measurement never calls this.
-    func saveVerified(directory: URL? = nil, ifUnchanged expected: StorageSnapshot? = nil) throws {
+    func saveVerified(directory: URL? = nil, ifUnchanged expected: StorageSnapshot? = nil,
+                      system: IOSSystemVersion? = nil) throws {
         guard let canonicalProfile = Self.normalized(self),
             let screenID = canonicalProfile.screenID
         else { throw DeviceError("missing or malformed calibration iPhone UDID") }
@@ -147,6 +149,8 @@ extension RelativePointerCalibration {
                 try data.write(to: url, options: .atomic)
                 completed.append(index)
             }
+            // Last atomic write: if it fails, roll back both curve copies too.
+            try PointerModeCache.save(.relative, udid: screenID, system: system, directory: root)
         } catch {
             for index in completed.reversed() {
                 if let data = previous[index] {

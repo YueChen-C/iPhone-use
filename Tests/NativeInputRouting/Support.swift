@@ -55,6 +55,9 @@ final class USBPhysicalIdentity {
 enum DDIReviewRequest { case productVersion(String) }
 struct DDIReviewResult { let json: String }
 struct DDIReviewClient {
+    private static let lock = NSLock()
+    private static var reads: [String: Int] = [:]
+    static func inspections(_ id: String) -> Int { lock.withLock { reads[id, default: 0] } }
     init(executable: URL) {}
     func run(_ request: DDIReviewRequest) throws -> DDIReviewResult {
         let versions = ["target": "26.5", "usb-release-failure": "26.5", "without-buttons": "26.5",
@@ -62,6 +65,7 @@ struct DDIReviewClient {
                         "ios17": "17.0", "unknown-version": "unknown"]
         let id: String
         switch request { case .productVersion(let value): id = value }
+        Self.lock.withLock { Self.reads[id, default: 0] += 1 }
         guard let version = versions[id] else { throw AXDTX.Failure("fixture inspection unavailable") }
         let data = try JSONSerialization.data(withJSONObject: ["productVersion": version])
         return DDIReviewResult(json: String(decoding: data, as: UTF8.self))
@@ -92,6 +96,9 @@ final class ScreenCaptureManager {
     private var unverified: Set<String> = []
     var all: [ScreenCaptureSession] { lock.withLock { Array(screens.values) } }
     func register(_ screen: ScreenCaptureSession) { lock.withLock { screens[screen.id] = screen } }
+    func profileIdentity(for screen: ScreenCaptureSession) -> String? {
+        NativeDDIInspection.canonicalUDID(screen.id)
+    }
     func isCurrent(_ screen: ScreenCaptureSession) -> Bool {
         lock.withLock { screens[screen.id] === screen }
     }

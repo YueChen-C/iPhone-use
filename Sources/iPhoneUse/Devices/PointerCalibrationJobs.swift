@@ -7,23 +7,30 @@ enum PointerCalibrationMode {
     var savesProfile: Bool { self != .verifyOnly }
     var allowsAutomaticRetry: Bool { self != .recalibrate }
     // verifyOnly measures the relative route without switching the active mode.
-    var prefersAbsolute: Bool { self != .verifyOnly }
+    func probesAbsolute(relativeMatched: Bool) -> Bool {
+        self == .recalibrate || (self == .automatic && !relativeMatched)
+    }
 
-    /// An interrupted absolute observation ends the probe. A completed
-    /// negative result can use the saved curve or start a fresh measurement.
+    /// Resolve cache hits before reserving a job or moving the pointer.
+    func cachedAdmission(input: DeviceInput, size: CGSize) -> PointerCalibrationAdmission? {
+        guard reusesExisting, !input.needsCalibration else { return nil }
+        guard let curve = input.calibration else { return .alreadyAbsolute }
+        return curve.matches(size) ? .reused : nil
+    }
+
+    /// Matching already tested the transport. Only manual rechecks should
+    /// repeat an absolute probe after relative motion identified the phone.
     func measure<Profile>(
-        reuseSavedRelative: Bool = false, verifyAbsolute: () throws -> Bool,
+        relativeMatched: Bool = false, verifyAbsolute: () throws -> Bool,
         measureRelative: () throws -> Profile
     ) throws -> PointerCalibrationMeasurement<Profile> {
-        if prefersAbsolute, try verifyAbsolute() { return .absolute }
-        if reusesExisting, reuseSavedRelative { return .savedRelative }
+        if probesAbsolute(relativeMatched: relativeMatched), try verifyAbsolute() { return .absolute }
         return .measuredRelative(try measureRelative())
     }
 }
 
 enum PointerCalibrationMeasurement<Profile> {
     case absolute
-    case savedRelative
     case measuredRelative(Profile)
 }
 
@@ -125,12 +132,13 @@ struct PointerCalibrationJobs {
         let session: UUID
     }
 
-    struct AbsoluteProof: Equatable {
+    struct MotionBinding: Equatable {
         let identity: Identity
         let capture: UUID
         let routeGeneration: UUID
         let size: CGSize
     }
+    typealias AbsoluteProof = MotionBinding
 
     private struct Job {
         let identity: Identity
@@ -151,13 +159,32 @@ struct PointerCalibrationJobs {
     private var attempted: Set<Identity> = []
     private var verified: Set<Identity> = []
     private var absoluteProofs: [String: AbsoluteProof] = [:]
+    private var relativeMatches: [String: MotionBinding] = [:]
 
     func usesAbsolute(_ proof: AbsoluteProof) -> Bool {
         absoluteProofs[proof.identity.screenID] == proof
     }
 
+    /// A backend switch can retire the input without replacing the BLE session.
+    /// The caller must also check live ownership and the persisted OS/mode.
+    func absoluteBeforeRouteChange(_ binding: MotionBinding) -> Bool {
+        guard let last = absoluteProofs[binding.identity.screenID] else { return false }
+        return last.identity == binding.identity && last.capture == binding.capture
+            && last.size == binding.size && last.routeGeneration != binding.routeGeneration
+    }
+
     mutating func recordAbsolute(_ proof: AbsoluteProof) {
+        relativeMatches[proof.identity.screenID] = nil
         absoluteProofs[proof.identity.screenID] = proof
+    }
+
+    func matchedRelative(_ binding: MotionBinding) -> Bool {
+        relativeMatches[binding.identity.screenID] == binding
+    }
+
+    mutating func recordRelative(_ binding: MotionBinding) {
+        clearAbsolute(screenID: binding.identity.screenID)
+        relativeMatches[binding.identity.screenID] = binding
     }
 
     mutating func clearAbsolute(screenID: String) {
@@ -166,7 +193,7 @@ struct PointerCalibrationJobs {
 
     mutating func begin(
         _ identity: Identity, retry: Bool, mode: PointerCalibrationMode = .automatic,
-        reuseSavedRelative: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
         guard jobs[identity.screenID]?.running != true else { return false }
         let previous = jobs[identity.screenID]
@@ -182,7 +209,7 @@ struct PointerCalibrationJobs {
         attempted.insert(identity)
         let rejected = hasRejectedCalibration(identity)
         jobs[identity.screenID] = Job(
-            identity: identity, allowsAutomaticRetry: mode.allowsAutomaticRetry && !reuseSavedRelative,
+            identity: identity, allowsAutomaticRetry: mode.allowsAutomaticRetry,
             rejectedExisting: rejected,
             attempts: !retry && sameSession ? (previous?.attempts ?? 0) + 1 : 1)
         return true
@@ -232,6 +259,7 @@ struct PointerCalibrationJobs {
         // Explicit profile reload must not inherit proof for different file contents.
         jobs[screenID] = nil
         absoluteProofs[screenID] = nil
+        relativeMatches[screenID] = nil
         attempted = attempted.filter { $0.screenID != screenID }
         verified = verified.filter { $0.screenID != screenID }
     }

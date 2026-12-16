@@ -1,5 +1,14 @@
 import Foundation
 
+struct IOSSystemVersion: Codable, Equatable {
+    let version: String
+    let build: String?
+
+    func differs(from other: Self) -> Bool {
+        version != other.version || (build != nil && other.build != nil && build != other.build)
+    }
+}
+
 /// A window can cancel an in-flight read without changing the selected route.
 final class USBBackendSelectionRequest {
     private let lock = NSLock()
@@ -24,11 +33,15 @@ enum USBBackendCompatibility {
     }
 
     static func validate(version: String) throws {
+        guard try majorVersion(version) >= 17 else { throw Failure.unsupported(version) }
+    }
+
+    private static func majorVersion(_ version: String) throws -> Int {
         let parts = version.split(separator: ".", omittingEmptySubsequences: false)
         guard version.utf8.count <= 64, (1...3).contains(parts.count),
               parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }),
               let major = Int(parts[0]) else { throw Failure.unavailable }
-        guard major >= 17 else { throw Failure.unsupported(version) }
+        return major
     }
 
     static func require(physicalID: String) throws {
@@ -49,6 +62,13 @@ enum USBBackendCompatibility {
         physicalID: String, inspect: (String) throws -> String = inspectVersion,
         resolve: (String) throws -> String = { try USBPhysicalIdentity.shared.udid(for: $0) }
     ) throws -> String {
+        try systemVersion(physicalID: physicalID, inspect: inspect, resolve: resolve).version
+    }
+
+    static func systemVersion(
+        physicalID: String, inspect: (String) throws -> String = inspectVersion,
+        resolve: (String) throws -> String = { try USBPhysicalIdentity.shared.udid(for: $0) }
+    ) throws -> IOSSystemVersion {
         let usbUDID: String
         do { usbUDID = try resolve(physicalID) }
         catch let failure as Failure { throw failure }
@@ -57,7 +77,9 @@ enum USBBackendCompatibility {
             let json = try inspect(usbUDID)
             guard let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                   let value = object["productVersion"] as? String else { throw Failure.unavailable }
-            return value
+            _ = try majorVersion(value) // Older iOS versions are valid metadata for Bluetooth.
+            let build = object["productBuild"] as? String
+            return IOSSystemVersion(version: value, build: build?.isEmpty == false ? build : nil)
         } catch let error as Failure { throw error }
         catch { throw Failure.inspection(String(describing: error)) }
     }

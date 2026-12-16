@@ -312,11 +312,17 @@ final class DevicePairingTests: XCTestCase {
     }
 
     func testPairingProbeHonorsLivePointerReportSubscriptions() {
-        XCTAssertFalse(DevicePairingRecovery.shouldProbeAbsolute(preferred: true, subscribedReports: [.relativeMouse]))
-        XCTAssertTrue(DevicePairingRecovery.shouldProbeAbsolute(preferred: false, subscribedReports: [.absolutePointer]))
+        typealias Decision = PointerModeCache.Decision
+        XCTAssertFalse(Decision.discover.probes(reports: [.relativeMouse]).absolute)
+        XCTAssertFalse(Decision.relative.probes(reports: [.absolutePointer]).absolute)
+        XCTAssertFalse(Decision.absolute.probes(reports: [.relativeMouse]).relative)
         let both: Set<ReportID> = [.absolutePointer, .relativeMouse]
-        XCTAssertTrue(DevicePairingRecovery.shouldProbeAbsolute(preferred: true, subscribedReports: both))
-        XCTAssertFalse(DevicePairingRecovery.shouldProbeAbsolute(preferred: false, subscribedReports: both))
+        XCTAssertTrue(Decision.absolute.probes(reports: both).absolute)
+        XCTAssertFalse(Decision.absolute.probes(reports: both).relative)
+        XCTAssertTrue(Decision.relative.probes(reports: both).relative)
+        XCTAssertFalse(Decision.relative.probes(reports: both).absolute)
+        XCTAssertTrue(Decision.systemChanged.probes(reports: both).absolute)
+        XCTAssertTrue(Decision.systemChanged.probes(reports: both).relative)
     }
 
     func testOnlyOneCompleteAbsoluteProofCanSkipRelativeDiscovery() {

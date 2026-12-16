@@ -42,6 +42,7 @@ final class DeviceInput {
     }
 
     var needsCalibration: Bool {
+        if requiresSystemVerification { return true }
         if hasRejectedCalibration { return true }
         if calibrationRequired && calibration == nil { return true }
         if let calibration, let size = screenSize?() { return !calibration.matches(size) }
@@ -81,6 +82,7 @@ final class DeviceInput {
     /// soon as normal input supersedes them, including between probe attempts.
     var inputActivitySequence: UInt64 { backgroundSequence.current }
     private let calibrationRequired: Bool
+    private let requiresSystemVerification: Bool
     let physicalIdentityUnresolved: Bool
     private let calibrationFilePresent: Bool
     private let screenSize: (() -> CGSize?)?
@@ -101,6 +103,7 @@ final class DeviceInput {
             "filePresent": calibrationFilePresent,
             "loaded": calibration != nil,
             "responseRejected": hasRejectedCalibration,
+            "requiresSystemVerification": requiresSystemVerification,
             "sessionVerified": calibration == nil || calibrationIsVerified(),
             "mode": mode,
         ]
@@ -132,7 +135,7 @@ final class DeviceInput {
     }
 
     private var coordinateMappingAvailable: Bool {
-        if isRetired || hasRejectedCalibration || !inputIsAllowed() { return false }
+        if isRetired || requiresSystemVerification || hasRejectedCalibration || !inputIsAllowed() { return false }
         if calibrationRequired && calibration == nil { return false }
         if let calibration, let screenSize {
             guard let size = screenSize(), calibration.matches(size) else { return false }
@@ -145,6 +148,7 @@ final class DeviceInput {
         session: UUID?,
         calibration: RelativePointerCalibration? = nil,
         calibrationRequired: Bool = false,
+        requiresSystemVerification: Bool = false,
         physicalIdentityUnresolved: Bool = false,
         calibrationFilePresent: Bool? = nil,
         calibrationRejected: Bool = false,
@@ -162,6 +166,7 @@ final class DeviceInput {
         self.session = session
         self.calibration = calibration
         self.calibrationRequired = calibrationRequired || physicalIdentityUnresolved
+        self.requiresSystemVerification = requiresSystemVerification
         self.physicalIdentityUnresolved = physicalIdentityUnresolved
         self.calibrationFilePresent = calibrationFilePresent ?? calibrationRequired
         self.calibrationRejected = calibrationRejected

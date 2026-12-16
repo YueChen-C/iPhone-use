@@ -116,6 +116,7 @@ struct DevicePairingProbeSchedule {
         let sessions: [UUID: UUID]
         var pointerReports: [UUID: Set<ReportID>] = [:]
         var reconnectingHosts: Set<UUID> = []
+        var pendingVersions: Set<String> = []
     }
 
     private var topology: Topology?
@@ -404,11 +405,6 @@ enum DevicePairingRecovery {
         case hit
         case miss
         case unavailable
-    }
-
-    /// A saved curve can prefer relative discovery only while that report is available.
-    static func shouldProbeAbsolute(preferred: Bool, subscribedReports: Set<ReportID>) -> Bool {
-        subscribedReports.contains(.absolutePointer) && (preferred || !subscribedReports.contains(.relativeMouse))
     }
 
     /// A complete absolute trajectory already identifies the driven screen.
