@@ -9,6 +9,7 @@ final class DeviceInput {
     private var retired = false
     private var lastActivityUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var calibrationRejected: Bool
+    private var awaitingCurveVerification = false
     var isRetired: Bool { lifecycleLock.withLock { retired } }
     var lastInputUptime: TimeInterval { lifecycleLock.withLock { lastActivityUptime } }
     var hasRejectedCalibration: Bool { lifecycleLock.withLock { calibrationRejected } }
@@ -22,6 +23,17 @@ final class DeviceInput {
 
     func rejectCalibration() {
         lifecycleLock.withLock { calibrationRejected = true }
+    }
+
+    /// Explicit rediscovery only proved relative motion, not the accuracy of
+    /// the saved curve. A successful commit replaces this input. If interrupted,
+    /// require an explicit retry rather than reopening this input for clicks.
+    func requireCurveVerification() {
+        lifecycleLock.withLock { awaitingCurveVerification = calibration != nil }
+    }
+
+    private var curveUnavailable: Bool {
+        lifecycleLock.withLock { calibrationRejected || awaitingCurveVerification }
     }
 
     var isCurrentSession: Bool {
@@ -47,7 +59,7 @@ final class DeviceInput {
 
     var needsCalibration: Bool {
         if requiresSystemVerification { return true }
-        if hasRejectedCalibration { return true }
+        if curveUnavailable { return true }
         if calibrationRequired && calibration == nil { return true }
         if let calibration, let size = screenSize?() { return !calibration.matches(size) }
         return false
@@ -107,8 +119,9 @@ final class DeviceInput {
             "filePresent": calibrationFilePresent,
             "loaded": calibration != nil,
             "responseRejected": hasRejectedCalibration,
+            "awaitingCurveVerification": lifecycleLock.withLock { awaitingCurveVerification },
             "requiresSystemVerification": requiresSystemVerification,
-            "sessionVerified": calibration == nil ? !needsCalibration : calibrationIsVerified(),
+            "sessionVerified": calibration == nil ? !needsCalibration : !curveUnavailable && calibrationIsVerified(),
             "mode": mode,
         ]
         if let currentSize {
@@ -139,7 +152,7 @@ final class DeviceInput {
     }
 
     private var coordinateMappingAvailable: Bool {
-        if isRetired || requiresSystemVerification || hasRejectedCalibration || !inputIsAllowed() { return false }
+        if isRetired || requiresSystemVerification || curveUnavailable || !inputIsAllowed() { return false }
         if calibrationRequired && calibration == nil { return false }
         if let calibration, let screenSize {
             guard let size = screenSize(), calibration.matches(size) else { return false }

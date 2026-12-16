@@ -487,6 +487,7 @@ claude mcp add iphone-use -- "$PWD/.build/release/iphone-use" mcp
 | 工具 | 参数 | 用途 |
 | --- | --- | --- |
 | `list_devices` | 无 | 列出已连接的手机 |
+| `rediscover_pointer` | `device` 或 `device_id`，单机可省略 | 蓝牙指针失准时，绕过模式缓存重测指定手机。返回匹配和校准受理结果，不自动截图 |
 | `screenshot` | 无必填参数 | 获取截图 |
 | `move_pointer` | `x`, `y` | 只移动指针，截图检查实际落点 |
 | `adjust_pointer` | `dx`, `dy`，均为 `-32...32` 的整数 | 用相对 HID 计数微调指针，不点击 |
@@ -574,7 +575,7 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/home` | 返回主屏幕 |
 | POST | `/power` | 短按电源键约 80 毫秒后释放；USB 使用 Indigo，BLE 使用 Consumer；作用由 iOS 当前状态决定 |
 | POST | `/volume_up` / `/volume_down` | 短按音量加/减；USB 使用 Indigo，BLE 使用 Consumer |
-| POST | `/match` | 可选 `force`、兼容字段 `probe`，重新检查屏幕与蓝牙连接；新关联必须有指针运动证明，`probe:true` 不会强制重测健康且已验证的关联 |
+| POST | `/match` | `force:true` 重新匹配连接；`rediscover:true` 仅重测指定手机的指针模式，多机必须传完整 `device` ID。兼容字段 `probe:true` 不强制重测已有匹配 |
 | POST | `/pair` | `device`, `host`，手动指定对应关系 |
 | POST | `/calibration/auto` | 重试缺少配置的手机。省略 `device` 时检查所有连接设备。`verifyOnly:true` 只测量验证，不保存。响应的 `calibrationStart` 按设备报告 `started`、`already_absolute`、`reused` 或带原因的 `not_started`，运行进度见 `/status` |
 | POST | `/calibration/reload` | 热加载指定手机的配置 |
@@ -620,6 +621,10 @@ curl -s -X POST http://127.0.0.1:7390/home \
 `GET /status` 中的 `pointer.iosVersionPending: true` 表示正在检查当前设备的系统版本。此时暂停使用旧相对曲线，坐标请求不会排队重放，`POST /calibration/auto` 对该曲线返回 `not_started`。检查结束后，版本相同可直接复用；系统有变化则先复验；读取失败不视为升级。已证明的绝对定位不需要等待相对曲线复验。
 
 在 `GET /status` 中查看 `pointer.calibration.mode`、`pointer.calibration.requiresSystemVerification` 和可用时的 `pointer.iosVersion`、`pointer.iosBuild`。正常命中缓存时，`POST /calibration/auto` 返回 `already_absolute` 或 `reused`，不启动测量任务。若当前模式对应的指针报告尚未订阅，即使键盘仍在线，也会返回 `not_started` 和订阅提示。恢复订阅后再试，发送坐标操作前检查 `pointer.ready`。
+
+**缓存显示绝对模式，但实际落点已偏移时**，可用 `POST /match` 传 `rediscover:true`，或调用 MCP `rediscover_pointer({"device":"<完整设备ID>"})`。单机可省略设备 ID。先确认 `GET /devices` 返回 `supportsPointerRediscovery:true`，否则请更新并重启主程序，旧版可能忽略参数。此操作会移动指针，不要在启动、重连或轮询中自动调用。
+
+两种报告都已订阅时，先检查绝对落点；命中就结束，不再测相对指针。绝对轨迹未命中且相对轨迹匹配时，先复验同尺寸旧曲线，缺少可用曲线或确认失准才完整测量。运动匹配成功（`matching.probeStage: "motion_verified"`）不代表校准已完成：`calibrationStart[].state` 为 `already_absolute` 表示本次已验证绝对定位，`started` 表示相对任务已受理，`not_started` 时请检查 `reason`。任务启动后用 `GET /status` 查看目标手机的 `pointer.automaticCalibration`，确认完成且 `pointer.ready` 为 `true` 再执行坐标操作。
 
 自动测量状态可在 `/status` 的 `pointer.automaticCalibration` 查看。窗口鼠标、键盘或 API 的实际输入会中止后台探测或测量，优先处理用户操作；尚无有效曲线时，精确坐标操作仍会提示尚未就绪。背景动画、指针隐藏或变形、屏幕边缘裁切等可能使测量失败；失败不会保存新配置，也不会在同一会话中无限重测。保持画面静止后，可统一重试：`curl -s -X POST http://127.0.0.1:7390/calibration/auto -d '{}'`。只有复验确认原曲线不匹配且新曲线通过验证，或补充验证了对角模型时，才自动更新已有曲线。
 
@@ -673,13 +678,18 @@ python3 scripts/calibrate-pointer.py \
 curl -s http://127.0.0.1:7390/match \
   -H 'Content-Type: application/json' -d '{"force":true}'
 
+# 仅在指针失准时：忽略指定手机的模式缓存，重测指针（单机可省略 device）
+curl -s http://127.0.0.1:7390/match \
+  -H 'Content-Type: application/json' \
+  -d '{"rediscover":true,"device":"<完整设备ID>"}'
+
 # 手动关联：host 取自 /status 的 unmatchedHosts
 curl -s http://127.0.0.1:7390/pair \
   -H 'Content-Type: application/json' \
   -d '{"device":"<完整设备ID>","host":"<蓝牙host UUID>"}'
 ```
 
-`force:true` 会重新尝试匹配当前屏幕，不清空历史数据；没有找到新匹配的屏幕会保留原映射。与普通重连不同，强制匹配时若只订阅了一个指针通道，可以用该通道重新验证运动轨迹。两个通道均可用时仍优先使用已记录的模式。旧客户端传入的 `probe` 字段仍会被接受，但它本身不会强制对健康且已验证的关联重复运动探测。响应中的 `matching.phase` 与 `matching.reason` 会说明当前阻塞阶段；`matched` 仍只列出本次新提交的关联。
+`force:true` 会重新尝试匹配当前屏幕，不清空历史数据；没有找到新匹配的屏幕会保留原映射。与普通重连不同，强制匹配时若只订阅了一个指针通道，可以用该通道重新验证运动轨迹。两个通道均可用时仍优先使用已记录的模式。**只有 `rediscover:true` 明确绕过模式缓存**，即使同时传入 `force:true` 也只重测目标手机。旧客户端传入的 `probe` 字段仍会被接受，但它本身不会强制对健康且已验证的关联重复运动探测。响应中的 `matching.phase` 与 `matching.reason` 会说明当前阻塞阶段；`matched` 只列出本次提交的关联，包括显式重测后重新确认的关联。
 
 ## 配置、数据与录屏
 

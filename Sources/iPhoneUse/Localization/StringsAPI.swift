@@ -113,7 +113,7 @@ struct StringsAPI: LocalizedTable {
             default: "本轮没有新增匹配，可能尚未执行画面探针。"
             }
         },
-        matchProbePolicy: "新增匹配需要验证指针轨迹。普通匹配保留已有的有效匹配，force:true 请求重新匹配。",
+        matchProbePolicy: "新增匹配需要验证指针轨迹。普通匹配保留有效关联，force:true 重新匹配，rediscover:true 绕过模式缓存重测指定手机。",
         calibrationRequiresBluetooth: "指针校准需要该设备当前使用蓝牙输入。",
         calibrationRequiresUnlockedScreen: "iPhone 已锁定或屏幕状态未确认。请解锁后重试校准。",
         calibrationRequiresDisplayIdentity: "USB 画面身份尚未确认，未启动指针校准。",
@@ -189,7 +189,7 @@ struct StringsAPI: LocalizedTable {
             default: "No new association was committed. A visual probe may not have run in this round."
             }
         },
-        matchProbePolicy: "New associations require motion proof. Normal matching preserves verified associations. Use force:true to rematch.",
+        matchProbePolicy: "New associations require motion proof. Normal matching preserves verified associations. Use force:true to rematch or rediscover:true to bypass one phone's pointer mode cache.",
         calibrationRequiresBluetooth: "Pointer calibration requires this device to use Bluetooth input.",
         calibrationRequiresUnlockedScreen: "The iPhone is locked or its screen state is uncertain. Unlock it and retry calibration.",
         calibrationRequiresDisplayIdentity: "USB display identity is not confirmed, so pointer calibration did not start.",

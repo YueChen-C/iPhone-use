@@ -28,6 +28,19 @@ struct DeviceError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+extension BluetoothMatchRetry {
+    enum Intent {
+        case retry, recalibrate, rediscover
+
+        // The desktop recheck measures an already matched phone separately.
+        // API rediscovery must run a fresh trajectory even for a healthy pair.
+        var acceptsExistingAssociation: Bool { self != .rediscover }
+        func probeDecision(cached: @autoclosure () -> PointerModeCache.Decision) -> PointerModeCache.Decision {
+            self == .retry ? cached() : .discover
+        }
+    }
+}
+
 /// Matches each phone's Bluetooth connection to its USB screen. Bluetooth does not say which
 /// phone is which, so matching moves the pointer through one connection and looks for the
 /// screen where it moved. Matches are saved, so a phone is matched once.
@@ -655,7 +668,7 @@ final class DeviceRegistry {
         _ device: Device, onPhaseChange: @escaping (PointerRecalibrationPhase) -> Void,
         completion: @escaping (Result<PointerRecalibrationResult, Error>) -> Void
     ) {
-        withManualBluetoothAssociation(for: device, rediscover: true, onPhaseChange: onPhaseChange) { result, route in
+        withManualBluetoothAssociation(for: device, intent: .recalibrate, onPhaseChange: onPhaseChange) { result, route in
             do {
                 let current = try result.get()
                 onPhaseChange(.checkingPointer)
@@ -683,7 +696,7 @@ final class DeviceRegistry {
     }
 
     private func withManualBluetoothAssociation(
-        for device: Device, rediscover: Bool = false, onPhaseChange: ((PointerRecalibrationPhase) -> Void)? = nil,
+        for device: Device, intent: BluetoothMatchRetry.Intent = .retry, onPhaseChange: ((PointerRecalibrationPhase) -> Void)? = nil,
         completion: @escaping (Result<Device, Error>, UUID) -> Void
     ) {
         let route = USBInputController.shared.generation(device.id)
@@ -702,7 +715,7 @@ final class DeviceRegistry {
                 completion(Result {
                     try self.ensureBluetoothAssociation(
                         for: device, route: route, target: target, expectedSession: expectedSession,
-                        rediscover: rediscover, onMatching: { onPhaseChange?(.matchingBluetooth) })
+                        intent: intent, onMatching: { onPhaseChange?(.matchingBluetooth) })
                 }, route)
             }
         }
@@ -712,7 +725,7 @@ final class DeviceRegistry {
     /// out. It does not reset that budget or force a rematch on other phones.
     private func ensureBluetoothAssociation(
         for device: Device, route: UUID, target: PointerRecalibrationTarget, expectedSession: UUID?,
-        rediscover: Bool, onMatching: () -> Void
+        intent: BluetoothMatchRetry.Intent, onMatching: () -> Void
     ) throws -> Device {
         dispatchPrecondition(condition: .onQueue(matchQueue))
         let manager = ScreenCaptureManager.shared
@@ -724,17 +737,24 @@ final class DeviceRegistry {
             device.host == nil || (device.host == current.host && expectedSession != nil
                 && current.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) } == expectedSession)
         else { throw BluetoothMatchRetryError.unavailable }
-        if current.host != nil { return current }
-        guard current.bluetoothState == .unmatched else { throw BluetoothMatchRetryError.unavailable }
+        if current.host != nil && intent.acceptsExistingAssociation { return current }
+        guard current.bluetoothState.canRecheckPointer else { throw BluetoothMatchRetryError.unavailable }
+        if intent == .rediscover {
+            guard !isAutomaticallyCalibrating(screenID: current.id) else { throw DeviceInput.InputError.pointerBusy }
+            guard !USBInputController.shared.pointerSystem(for: current.screen, udid: profileIdentity(for: current.screen)).pending
+            else { throw DeviceError(StringsAPI.current.calibrationCheckingSystem) }
+        }
         // A different phone using USB Touch can still own an unknown BLE
         // connection. Count it for ambiguity even though we never probe it.
         let unresolved = Set(devices.filter { $0.host == nil }.map(\.id))
         let pairings = lock.withLock { self.pairings }
         let sessions = currentHostSessions()
-        guard let host = BluetoothMatchRetry.candidate(
+        guard let host = current.host ?? BluetoothMatchRetry.candidate(
             for: current.id, unresolvedScreenIDs: unresolved, pairings: pairings, connectedHosts: Set(sessions.keys)
         ) else { throw BluetoothMatchRetryError.ambiguous }
         guard let session = sessions[host],
+            expectedSession == nil || expectedSession == session,
+            current.host == nil || pairings[current.id] == host,
             !HIDPeripheral.shared.subscribedPointerReports(for: host, session: session).isEmpty
         else { throw BluetoothMatchRetryError.unavailable }
 
@@ -746,21 +766,41 @@ final class DeviceRegistry {
             USBInputController.shared.permitsBLE(current.id, generation: route)
                 && HIDPeripheral.shared.connectionSession(for: host) == session
         }
-        guard probe(host, among: [current.screen], rediscover: rediscover, isCurrent: isCurrent) === current.screen else {
+        guard probe(host, among: [current.screen], intent: intent, isCurrent: isCurrent) === current.screen else {
             guard isCurrent() else { throw BluetoothMatchRetryError.unavailable }
             log("manual Bluetooth matching found no unique pointer motion on \(current.screen.name)")
             throw BluetoothMatchRetryError.notObserved
         }
-        guard isCurrent(), store([current.id: host], expectingPairings: pairings),
+        guard isCurrent(), store([current.id: host], expectingPairings: pairings, intent: intent),
             let verified = all().first(where: { $0.screen === current.screen && $0.host == host })
         else { throw BluetoothMatchRetryError.unavailable }
         log("manual Bluetooth matching verified for \(current.screen.name)")
         return verified
     }
 
+    /// Explicit single-phone recovery. Never clear pairings or run discovery
+    /// on the other phones as a side effect of selecting this one.
+    func rediscoverPointer(for device: Device) throws -> (host: UUID, admission: PointerCalibrationAdmission) {
+        let route = USBInputController.shared.generation(device.id)
+        let target = device.screen.recalibrationTarget
+        let session = device.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) }
+        return try matchQueue.sync {
+            let verified = try ensureBluetoothAssociation(for: device, route: route, target: target,
+                expectedSession: session, intent: .rediscover, onMatching: {})
+            guard let host = verified.host, let evidence = probeEvidence[host], let binding = evidence.binding,
+                binding.identity.session == HIDPeripheral.shared.connectionSession(for: host),
+                binding.routeGeneration == route, verified.screen.recalibrationTarget == target
+            else { throw BluetoothMatchRetryError.unavailable }
+            let absolute = evidence.absoluteScreens.contains(ObjectIdentifier(verified.screen))
+            let admission = startPointerCalibration(verified, retry: true,
+                mode: absolute ? .automatic : .rediscoveredRelative, expectedRoute: route, expectedBinding: binding)
+            return (host, admission)
+        }
+    }
+
     private func startPointerCalibration(
         _ device: Device, retry: Bool, mode: PointerCalibrationMode,
-        expectedRoute: UUID? = nil,
+        expectedRoute: UUID? = nil, expectedBinding: PointerCalibrationJobs.MotionBinding? = nil,
         completion: ((Result<PointerRecalibrationResult, Error>) -> Void)? = nil
     ) -> PointerCalibrationAdmission {
         let routeGeneration = expectedRoute ?? USBInputController.shared.generation(device.id)
@@ -807,15 +847,20 @@ final class DeviceRegistry {
         guard !input.isRetired else { return rejected(strings.calibrationRetryUnavailable) }
         let session = expectedSession
         guard cached.routeGeneration == routeGeneration else { return rejected(strings.calibrationRequiresBluetooth) }
+        let identity = PointerCalibrationJobs.Identity(screenID: device.id, host: host, session: session)
+        let binding = PointerCalibrationJobs.MotionBinding(identity: identity, capture: device.screen.associationIdentity,
+            routeGeneration: routeGeneration, size: size)
+        if let expectedBinding {
+            guard expectedBinding == binding, lock.withLock({
+                mode == .rediscoveredRelative ? calibrationJobs.matchedRelative(binding) : calibrationJobs.usesAbsolute(binding)
+            }) else { return rejected(strings.calibrationPairingChanged) }
+        }
         if let admission = cached.profile.admission(mode, input: input, size: size) {
             return record(admission, for: context)
         }
         guard let profileScreenID = cached.profileScreenID else {
             return rejected(strings.physicalIdentityUnresolved)
         }
-        let identity = PointerCalibrationJobs.Identity(screenID: device.id, host: host, session: session)
-        let binding = PointerCalibrationJobs.MotionBinding(identity: identity, capture: device.screen.associationIdentity,
-            routeGeneration: routeGeneration, size: size)
         let relativeMatched = lock.withLock { calibrationJobs.matchedRelative(binding) }
         let absoluteReady = mode.probesAbsolute(relativeMatched: relativeMatched)
             && HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session)
@@ -840,6 +885,7 @@ final class DeviceRegistry {
             guard calibrationJobs.begin(identity, retry: retry, mode: mode) else {
                 return (false, strings.calibrationRetryUnavailable)
             }
+            if mode == .rediscoveredRelative { input.requireCurveVerification() }
             calibrationStartFailures.clear(screenID: device.id)
             return (true, nil)
         }
@@ -890,7 +936,8 @@ final class DeviceRegistry {
                     var lastSequence = device.screen.observationFrame()?.sequence ?? 0
                     let expectedCaptureRun = device.screen.captureRun
                     return try input.measureRelativePointer(
-                        screenID: profileScreenID, size: size, activity: activity, reuseExisting: mode.reusesExisting,
+                        screenID: profileScreenID, size: size, activity: activity,
+                        reuseExisting: mode.verifyExistingCurve(input.calibration, size: size),
                         isReady: { isReady(.relativeMouse) },
                         capture: { device.screen.thumbnail(width: Int(size.width), height: Int(size.height)) },
                         captureAfter: { boundary in
@@ -1628,7 +1675,7 @@ final class DeviceRegistry {
     /// Scores only rank captures. A unique complete absolute trajectory or a
     /// relative rectangle must identify the screen before its binding is usable.
     private func probe(
-        _ host: UUID, among screens: [ScreenCaptureSession], rediscover: Bool = false, force: Bool = false,
+        _ host: UUID, among screens: [ScreenCaptureSession], intent: BluetoothMatchRetry.Intent = .retry, force: Bool = false,
         isCurrent: () -> Bool = { true }
     ) -> ScreenCaptureSession? {
         let knownID = lock.withLock { pairings.first { $0.value == host }?.key }
@@ -1657,7 +1704,7 @@ final class DeviceRegistry {
                 })
         }
         let candidate = knownScreen ?? (screens.count == 1 ? screens[0] : nil)
-        let decision = rediscover ? .discover : probeDecision(for: candidate, curve: input.calibration)
+        let decision = intent.probeDecision(cached: probeDecision(for: candidate, curve: input.calibration))
         let evidence = motionEvidence(input, decision: decision, force: force, isCurrent: isCurrent)
         let hits = screens.filter { evidence.results[ObjectIdentifier($0)] == .hit }
         guard isCurrent(), hits.count == 1, let screen = hits.first,
@@ -2004,7 +2051,8 @@ final class DeviceRegistry {
     @discardableResult
     private func store(
         _ found: [String: UUID],
-        expectingPairings expectedPairings: [String: UUID]? = nil, motionVerified: Bool = true
+        expectingPairings expectedPairings: [String: UUID]? = nil, motionVerified: Bool = true,
+        intent: BluetoothMatchRetry.Intent = .retry
     ) -> Bool {
         guard !found.isEmpty else { return true }
         let screens = bluetoothAssociationScreens
@@ -2069,7 +2117,7 @@ final class DeviceRegistry {
                                 if absolute {
                                     try PointerModeCache.save(.absolute, udid: udid, system: system.version)
                                     try RelativePointerCalibration.clearRequirementAfterAbsoluteProof(screenID: udid)
-                                } else if evidence.reusableCurve {
+                                } else if evidence.reusableCurve && intent != .rediscover {
                                     // A rectangle proves ownership, not gain. Never stamp a new
                                     // OS on an old curve until the landing checks have passed.
                                     try PointerModeCache.adoptRelative(udid: udid, system: system.version)

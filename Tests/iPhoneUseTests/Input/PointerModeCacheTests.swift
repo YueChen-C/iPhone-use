@@ -295,6 +295,56 @@ final class PointerModeCacheTests: XCTestCase {
         }
     }
 
+    func testExplicitRediscoveryCanRecoverFromAbsoluteWithBothReportsSubscribed() throws {
+        let intent = BluetoothMatchRetry.Intent.rediscover
+        XCTAssertFalse(intent.acceptsExistingAssociation)
+        XCTAssertTrue(BluetoothMatchRetry.Intent.retry.acceptsExistingAssociation)
+        let reports: Set<ReportID> = [.absolutePointer, .relativeMouse]
+        let cached = PointerModeCache.Decision.absolute
+        XCTAssertFalse(BluetoothMatchRetry.Intent.retry.probeDecision(cached: cached).probes(reports: reports, force: true).relative)
+        func unexpectedCacheRead() -> PointerModeCache.Decision {
+            XCTFail("Explicit rediscovery must not load a saved mode")
+            return cached
+        }
+        let probes = intent.probeDecision(cached: unexpectedCacheRead()).probes(reports: reports)
+        XCTAssertTrue(probes.absolute && probes.relative)
+        let profile = curve()
+        let input = DeviceInput(host: profile.host, session: UUID(), calibration: profile,
+            screenSize: { self.size }, reportReadiness: { report, _, _ in reports.contains(report) })
+        let mode = PointerCalibrationMode.rediscoveredRelative
+        XCTAssertNil(mode.cachedAdmission(input: input, size: size, provenAbsoluteSize: nil))
+        XCTAssertTrue(mode.reusesExisting && mode.savesProfile)
+        XCTAssertTrue(mode.verifyExistingCurve(profile, size: size))
+        XCTAssertFalse(mode.verifyExistingCurve(profile, size: CGSize(width: 1334, height: 750)))
+        XCTAssertFalse(mode.verifyExistingCurve(nil, size: size))
+        XCTAssertFalse(mode.allowsAutomaticRetry)
+        let result = try mode.measure(relativeMatched: true, verifyAbsolute: {
+            XCTFail("Discovery already checked absolute targets")
+            return true
+        }, measureRelative: { "verified" })
+        guard case .measuredRelative("verified") = result else { return XCTFail("Expected landing verification") }
+    }
+
+    func testRediscoveredSameSystemBackupCannotServeClicksUntilVerified() throws {
+        let profile = curve()
+        try profile.saveVerified(directory: directory, system: original)
+        try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
+        let backup = DeviceRegistry.PointerProfile(host: profile.host, udid: phone, size: size,
+            liveAbsoluteSize: nil, returningToBLE: false, inspection: .finished(original), directory: directory)
+        XCTAssertFalse(backup.requiresSystemVerification)
+        let input = DeviceInput(host: profile.host, session: UUID(), calibration: backup.calibration,
+            screenSize: { self.size }, sleep: { _ in }, reportSender: { _, _ in XCTFail("Unexpected report") },
+            reportReadiness: { _, _, _ in true })
+        XCTAssertTrue(input.isPointerReady)
+        input.requireCurveVerification()
+        XCTAssertFalse(input.isPointerReady)
+        XCTAssertFalse(input.hasRejectedCalibration, "Waiting for proof is not a mismatch")
+        XCTAssertThrowsError(try input.tap(x: 0.3, y: 0.5))
+        XCTAssertNil(backup.admission(.automatic, input: input, size: size))
+        XCTAssertEqual((input.pointerStatus["calibration"] as? [String: Any])?["sessionVerified"] as? Bool, false)
+        XCTAssertEqual(PointerModeCache.load(udid: phone, directory: directory)?.mode, .absolute)
+    }
+
     func testForceRematchesOnlyAvailableChannelWithoutChangingAutomaticPolicy() throws {
         let host = UUID()
         var hid = HIDConnectionState()

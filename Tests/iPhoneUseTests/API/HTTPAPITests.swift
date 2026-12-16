@@ -5,6 +5,25 @@ import XCTest
 @testable import iPhoneUse
 
 final class HTTPMessageTests: XCTestCase {
+    func testRediscoverIsExplicitAndNeverFallsThroughToGlobalForce() throws {
+        var calls: [String?] = []
+        func dispatch(_ body: [String: Any]) throws -> Int {
+            let selector = ControlAPI.deviceSelector(body: body, query: [:])
+            return try ControlAPI.match(body, deviceQuery: selector) { id in
+                calls.append(id)
+                return .json(["ok": true])
+            }.status
+        }
+        XCTAssertEqual(try dispatch(["rediscover": true]), 200)
+        XCTAssertEqual(try dispatch(["rediscover": true, "force": true, "device_id": "phone"]), 200)
+        for invalid in [1, "true", NSNull()] as [Any] {
+            XCTAssertEqual(try dispatch(["rediscover": invalid, "force": true]), 400)
+        }
+        XCTAssertEqual(try dispatch(["rediscover": true, "device": 1]), 400)
+        XCTAssertEqual(try dispatch(["rediscover": true, "device": " "]), 400)
+        XCTAssertEqual(calls, [nil, "phone"])
+    }
+
     func testFragmentedRequestWaitsForTheDeclaredUTF8Body() throws {
         let body = Data(#"{"text":"你好"}"#.utf8)
         let header = Data("POST /type HTTP/1.1\r\nContent-Length: \(body.count)\r\n\r\n".utf8)

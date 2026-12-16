@@ -1,11 +1,17 @@
 import Foundation
 
 enum PointerCalibrationMode {
-    case automatic, verifyOnly, recalibrate
+    case automatic, verifyOnly, recalibrate, rediscoveredRelative
 
-    var reusesExisting: Bool { self == .automatic }
+    // After explicit rediscovery, an existing curve is a candidate for landing
+    // verification, not an admission shortcut. Do not repeat the absolute probe.
+    var reusesExisting: Bool { self == .automatic || self == .rediscoveredRelative }
+    func verifyExistingCurve(_ curve: RelativePointerCalibration?, size: CGSize) -> Bool {
+        if self == .rediscoveredRelative { return curve?.matches(size) == true }
+        return reusesExisting
+    }
     var savesProfile: Bool { self != .verifyOnly }
-    var allowsAutomaticRetry: Bool { self != .recalibrate }
+    var allowsAutomaticRetry: Bool { self != .recalibrate && self != .rediscoveredRelative }
     // verifyOnly measures the relative route without switching the active mode.
     func probesAbsolute(relativeMatched: Bool) -> Bool {
         self == .recalibrate || (self == .automatic && !relativeMatched)
@@ -13,7 +19,7 @@ enum PointerCalibrationMode {
 
     /// Resolve cache hits before reserving a job or moving the pointer.
     func cachedAdmission(input: DeviceInput, size: CGSize, provenAbsoluteSize: CGSize?) -> PointerCalibrationAdmission? {
-        guard reusesExisting, !input.needsCalibration else { return nil }
+        guard self == .automatic, !input.needsCalibration else { return nil }
         let admission: PointerCalibrationAdmission
         if let curve = input.calibration {
             guard curve.matches(size) else { return nil }

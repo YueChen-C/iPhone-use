@@ -295,11 +295,16 @@ final class MCPOCRTests: XCTestCase {
 final class MCPKeyboardAliasTests: XCTestCase {
     func testEveryToolAdvertisesDeviceAliasAndOriginalWins() throws {
         let tools = MCPToolCatalog.tools(for: .en)
-        XCTAssertEqual(tools.count, 24)
+        XCTAssertEqual(tools.count, 25)
         for tool in tools {
             let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
             let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
             XCTAssertNotNil(properties["device_id"], "\(tool["name"]!)")
+            if tool["name"] as? String == "rediscover_pointer" {
+                XCTAssertEqual(Set(properties.keys), ["device", "device_id"])
+                XCTAssertEqual((tool["annotations"] as? [String: Bool])?["readOnlyHint"], false)
+                continue
+            }
             if NativeAppManagement.Operation(rawValue: tool["name"] as? String ?? "") != nil {
                 XCTAssertNil(properties["include_image"])
                 XCTAssertNil(properties["observe"])
@@ -318,6 +323,7 @@ final class MCPKeyboardAliasTests: XCTestCase {
             XCTAssertFalse((schema["required"] as? [String] ?? []).contains("include_image"))
         }
         let cases: [(String, [String: Any])] = [
+            ("rediscover_pointer", [:]),
             ("move_pointer", ["x": 1, "y": 2]), ("adjust_pointer", ["dx": 0, "dy": 0]),
             ("click_pointer", [:]), ("tap", ["x": 1, "y": 2]), ("long_press", ["x": 1, "y": 2]),
             ("swipe", ["points": [["x": 0, "y": 0], ["x": 1, "y": 1]]]),

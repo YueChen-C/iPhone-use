@@ -81,7 +81,7 @@ enum ControlAPI {
                 return AXTreeEndpoint.response(request,
                     resolve: { try DeviceRegistry.shared.find($0).id }, capture: axCapture)
             case ("POST", "/match"):
-                return match(body)
+                return try match(body, deviceQuery: deviceQuery)
             case ("POST", "/pair"):
                 return try pair(body, deviceQuery: deviceQuery)
             case ("POST", "/calibration/reload"):
@@ -260,7 +260,8 @@ enum ControlAPI {
     }
 
     private static func deviceList() -> HTTPResponse {
-        .json(["capture": captureStatus(), "devices": DeviceRegistry.shared.all().map(\.json)])
+        .json(["capture": captureStatus(), "devices": DeviceRegistry.shared.all().map(\.json),
+               "supportsPointerRediscovery": true])
     }
 
     /// Report capture keys and whether a physical calibration identity is ready.
@@ -288,17 +289,50 @@ enum ControlAPI {
         ]
     }
 
-    private static func match(_ body: [String: Any]) -> HTTPResponse {
-        let found = DeviceRegistry.shared.match(
-            force: (body["force"] as? Bool) ?? false, probe: (body["probe"] as? Bool) ?? false)
-        return .json([
+    static func match(_ body: [String: Any], deviceQuery: String?,
+                      rediscover: (String?) throws -> HTTPResponse = rediscoverPointer) throws -> HTTPResponse {
+        if let option = body["rediscover"] {
+            guard TextEntry.isBoolean(option) else { return .error("rediscover must be a boolean") }
+            if option as? Bool == true {
+                guard ["device", "device_id"].allSatisfy({ body[$0] == nil || body[$0] is String }),
+                      deviceQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
+                else { return .error("device must be a non-empty string") }
+                return try rediscover(deviceQuery)
+            }
+        }
+        let probe = (body["probe"] as? Bool) ?? false
+        let found = DeviceRegistry.shared.match(force: (body["force"] as? Bool) ?? false, probe: probe)
+        return matchResponse(found, probe: probe)
+    }
+
+    private static func rediscoverPointer(_ selector: String?) throws -> HTTPResponse {
+        let registry = DeviceRegistry.shared
+        let device = try registry.find(selector)
+        // A stale ID or ambiguous name/prefix must not move another phone.
+        if let selector, device.id.caseInsensitiveCompare(selector) != .orderedSame {
+            return .error("rediscover requires the full device ID")
+        }
+        let result = try registry.rediscoverPointer(for: device)
+        return matchResponse([device.id: result.host], probe: true,
+            calibration: result.admission.response(screenID: device.id))
+    }
+
+    private static func matchResponse(_ found: [String: UUID], probe: Bool,
+                                      calibration: [String: String]? = nil) -> HTTPResponse {
+        var matching = DeviceRegistry.shared.matchDiagnostics(found: found, probeRequested: probe)
+        if calibration != nil {
+            matching["rediscover"] = true
+            matching["probeStage"] = "motion_verified"
+        }
+        var response: [String: Any] = [
             "capture": captureStatus(),
             "matched": found.mapValues(\.uuidString),
-            "matching": DeviceRegistry.shared.matchDiagnostics(
-                found: found, probeRequested: (body["probe"] as? Bool) ?? false),
+            "matching": matching,
             "devices": DeviceRegistry.shared.all().map(\.json),
             "unmatchedHosts": DeviceRegistry.shared.unmatchedHosts().map(\.uuidString),
-        ])
+        ]
+        if let calibration { response["calibrationStart"] = [calibration] }
+        return .json(response)
     }
 
     private static func pair(_ body: [String: Any], deviceQuery: String?) throws -> HTTPResponse {

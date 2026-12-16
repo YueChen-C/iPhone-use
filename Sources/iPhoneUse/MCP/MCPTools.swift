@@ -16,6 +16,12 @@ enum MCPToolCatalog {
         let maxEdge: [String: Any] = ["type": "integer", "minimum": 1, "default": MCPServer.longEdge]
         return [
             tool("list_devices", table.toolListDevices, [:], readOnly: true),
+            ["name": "rediscover_pointer", "description": language == .zh
+                ? "仅在蓝牙指针失准时调用。移动指定手机的指针，绕过模式缓存重新匹配，必要时启动相对校准。返回匹配和校准受理结果，不重放操作。"
+                : "For inaccurate Bluetooth pointing only. Moves the selected phone's pointer, bypasses the mode cache and starts relative calibration if needed. Returns match and calibration admission, not completion.",
+             "inputSchema": ["type": "object", "properties": ["device": device, "device_id": device],
+                             "additionalProperties": false],
+             "annotations": ["readOnlyHint": false]],
             tool("set_input_backend", language == .zh ? "显式选择此设备的蓝牙或USB触控后端；USB失败不自动回退。"
                 : "Explicitly select Bluetooth or native USB touch for one device; no automatic fallback.",
                 ["device": device, "backend": ["type": "string", "enum": ["ble", "usb"]]], required: ["backend"]),
@@ -247,6 +253,11 @@ struct MCPToolRequest {
             return MCPToolRequest(path: operation.path, body: withDevice(body, device))
         }
         switch name {
+        case "rediscover_pointer":
+            guard arguments.allSatisfy({ key, value in
+                (key == "device" || key == "device_id") && (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            }) else { throw DeviceError("rediscover_pointer accepts only a non-empty device or device_id") }
+            return MCPToolRequest(path: "/match", body: withDevice(["rediscover": true], device))
         case "set_input_backend":
             guard let backend = arguments["backend"] as? String, InputBackendKind(rawValue: backend) != nil else {
                 throw DeviceError("backend must be ble or usb")

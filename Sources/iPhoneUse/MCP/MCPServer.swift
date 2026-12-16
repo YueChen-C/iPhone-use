@@ -134,12 +134,22 @@ enum MCPServer {
                 actions = action.map { [.request($0)] } ?? []
             }
             return try MCPAccess.withService(port: base.port ?? 7390, language: language) {
-                let usedCache = name != "list_devices" && devicesCache.isValid(origin: base.absoluteString)
-                let data = try devicesCache.load(origin: base.absoluteString, fresh: name == "list_devices") {
+                let fresh = name == "list_devices" || name == "rediscover_pointer"
+                let usedCache = !fresh && devicesCache.isValid(origin: base.absoluteString)
+                let data = try devicesCache.load(origin: base.absoluteString, fresh: fresh) {
                     try client.get("/devices").0
                 }
                 if name == "list_devices" {
                     return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
+                }
+                // Earlier apps silently ignore both the new flag and the target
+                // on /match. Do not send a potentially global probe to them.
+                if name == "rediscover_pointer" {
+                    guard let capabilities = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          capabilities["supportsPointerRediscovery"] as? Bool == true else {
+                        throw MCPError(language == .zh ? "请更新并重启 iPhone Use 以支持单机指针重测。"
+                            : "Update and restart iPhone Use to support targeted pointer rediscovery.")
+                    }
                 }
                 let query = (arguments["device"] as? String) ?? (arguments["device_id"] as? String)
                 let device: String
@@ -152,7 +162,7 @@ enum MCPServer {
                     device = try resolveDevice(query, data: fresh)
                 }
                 return try MCPAccess.withDevice(port: base.port ?? 7390, id: device, language: language) {
-                    if ["ocr_screen", "get_ax_tree"].contains(name) || NativeAppManagement.Operation(rawValue: name) != nil,
+                    if ["ocr_screen", "get_ax_tree", "rediscover_pointer"].contains(name) || NativeAppManagement.Operation(rawValue: name) != nil,
                        case .request(let action) = actions.first {
                         var body = action.body
                         body["device"] = device
