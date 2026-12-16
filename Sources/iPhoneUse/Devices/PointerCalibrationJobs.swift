@@ -12,10 +12,20 @@ enum PointerCalibrationMode {
     }
 
     /// Resolve cache hits before reserving a job or moving the pointer.
-    func cachedAdmission(input: DeviceInput, size: CGSize) -> PointerCalibrationAdmission? {
+    func cachedAdmission(input: DeviceInput, size: CGSize, provenAbsoluteSize: CGSize?) -> PointerCalibrationAdmission? {
         guard reusesExisting, !input.needsCalibration else { return nil }
-        guard let curve = input.calibration else { return .alreadyAbsolute }
-        return curve.matches(size) ? .reused : nil
+        let admission: PointerCalibrationAdmission
+        if let curve = input.calibration {
+            guard curve.matches(size) else { return nil }
+            admission = .reused
+        } else {
+            guard provenAbsoluteSize == size else { return nil }
+            admission = .alreadyAbsolute
+        }
+        guard input.hasPointerSubscription else {
+            return .rejected(StringsAPI.current.calibrationRequiresPointerSubscription)
+        }
+        return admission
     }
 
     /// Matching already tested the transport. Only manual rechecks should
@@ -183,8 +193,19 @@ struct PointerCalibrationJobs {
     }
 
     mutating func recordRelative(_ binding: MotionBinding) {
-        clearAbsolute(screenID: binding.identity.screenID)
-        relativeMatches[binding.identity.screenID] = binding
+        let id = binding.identity
+        // A completed absolute check must not consume the first relative
+        // measurement for the same connection. Never reset an active worker
+        // or replenish retries on repeated relative matches.
+        if absoluteProofs[id.screenID]?.identity == id,
+            let previous = jobs[id.screenID], previous.identity == id, !previous.running,
+            previous.failure == nil, !previous.rejectedExisting
+        {
+            jobs[id.screenID] = nil
+            attempted.remove(id)
+        }
+        clearAbsolute(screenID: id.screenID)
+        relativeMatches[id.screenID] = binding
     }
 
     mutating func clearAbsolute(screenID: String) {

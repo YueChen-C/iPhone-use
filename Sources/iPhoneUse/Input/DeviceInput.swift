@@ -38,7 +38,11 @@ final class DeviceInput {
     }
 
     var isPointerReady: Bool {
-        coordinateMappingAvailable && pointerReports.allSatisfy { reportReadiness($0, host, session) }
+        coordinateMappingAvailable && hasPointerSubscription
+    }
+
+    var hasPointerSubscription: Bool {
+        pointerReports.allSatisfy { reportReadiness($0, host, session) }
     }
 
     var needsCalibration: Bool {
@@ -104,7 +108,7 @@ final class DeviceInput {
             "loaded": calibration != nil,
             "responseRejected": hasRejectedCalibration,
             "requiresSystemVerification": requiresSystemVerification,
-            "sessionVerified": calibration == nil || calibrationIsVerified(),
+            "sessionVerified": calibration == nil ? !needsCalibration : calibrationIsVerified(),
             "mode": mode,
         ]
         if let currentSize {

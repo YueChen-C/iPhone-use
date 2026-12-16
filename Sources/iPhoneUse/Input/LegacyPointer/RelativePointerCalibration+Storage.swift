@@ -51,34 +51,31 @@ extension RelativePointerCalibration {
             screenID: screenID, vectorModel: profile.vectorModel)
     }
 
-    private static func screenTemplate(screenID: String, directory: URL) -> Self? {
-        guard let canonical = canonicalScreenID(screenID) else { return nil }
-        let aliases = screenTemplateAliases(screenID: canonical, directory: directory)
-        let existing = aliases.filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard !existing.isEmpty else { return nil }
+    private enum Template {
+        case missing, invalid, valid(RelativePointerCalibration)
+    }
+
+    private static func screenTemplate(canonical: String, directory: URL) -> Template {
         let canonicalURL = screenFileURL(screenID: canonical, directory: directory)
-        if FileManager.default.fileExists(atPath: canonicalURL.path) {
-            // A canonical template is authoritative. If it is damaged, do not
-            // silently fall back to an older alias or host copy.
-            guard let data = try? Data(contentsOf: canonicalURL),
-                let value = try? JSONDecoder().decode(Self.self, from: data),
-                let normalized = normalized(value), normalized.screenID == canonical
-            else { return nil }
-            return normalized
-        }
-        // Old filenames preserved the original lower/compact spelling. Read
-        // every known alias and refuse an ambiguous or damaged history.
-        let matches = existing.compactMap { url -> Self? in
+        // An authoritative template wins even if older aliases disagree. Without
+        // one, every existing alias must be valid and describe the same curve.
+        let candidates = FileManager.default.fileExists(atPath: canonicalURL.path)
+            ? [canonicalURL]
+            : screenTemplateAliases(screenID: canonical, directory: directory).filter {
+                FileManager.default.fileExists(atPath: $0.path)
+            }
+        guard !candidates.isEmpty else { return .missing }
+        let matches = candidates.compactMap { url -> Self? in
             guard let data = try? Data(contentsOf: url),
                 let value = try? JSONDecoder().decode(Self.self, from: data),
                 let normalized = normalized(value), normalized.screenID == canonical
             else { return nil }
             return normalized
         }
-        guard matches.count == existing.count, let first = matches.first,
+        guard matches.count == candidates.count, let first = matches.first,
             matches.dropFirst().allSatisfy({ $0 == first })
-        else { return nil }
-        return first
+        else { return .invalid }
+        return .valid(first)
     }
 
     static var directoryURL: URL {
@@ -340,14 +337,10 @@ extension RelativePointerCalibration {
 
     static func loadMatchingScreen(host: UUID, screenSize: CGSize?, screenID: String? = nil, directory: URL) -> Self? {
         guard let canonical = canonicalScreenID(screenID) else { return nil }
-        let templateURL = screenFileURL(screenID: canonical, directory: directory)
-        if FileManager.default.fileExists(atPath: templateURL.path) {
-            // A damaged or misidentified authoritative template must not expose
-            // an older host copy as if it were the current measured curve.
-            return screenTemplate(screenID: canonical, directory: directory)?.routed(to: host)
-        }
-        if let legacyTemplate = screenTemplate(screenID: canonical, directory: directory) {
-            return legacyTemplate.routed(to: host)
+        switch screenTemplate(canonical: canonical, directory: directory) {
+        case .valid(let template): return template.routed(to: host)
+        case .invalid: return nil
+        case .missing: break // Only missing templates allow host history to supply the curve.
         }
         guard
             let urls = try? FileManager.default.contentsOfDirectory(

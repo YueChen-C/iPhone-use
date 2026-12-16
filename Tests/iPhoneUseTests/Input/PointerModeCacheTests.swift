@@ -133,9 +133,12 @@ final class PointerModeCacheTests: XCTestCase {
                 let input = DeviceInput(host: profile.host, session: UUID(), calibration: curve,
                     requiresSystemVerification: changed, screenSize: { self.size }, sleep: { _ in },
                     reportSender: { id, _ in reports.append(id) }, reportReadiness: { _, _, _ in true })
-                let admission = PointerCalibrationMode.automatic.cachedAdmission(input: input, size: size)
-                XCTAssertNil(PointerCalibrationMode.recalibrate.cachedAdmission(input: input, size: size))
-                XCTAssertNil(PointerCalibrationMode.verifyOnly.cachedAdmission(input: input, size: size))
+                let admission = PointerCalibrationMode.automatic.cachedAdmission(
+                    input: input, size: size, provenAbsoluteSize: curve == nil ? size : nil)
+                XCTAssertNil(PointerCalibrationMode.recalibrate.cachedAdmission(
+                    input: input, size: size, provenAbsoluteSize: curve == nil ? size : nil))
+                XCTAssertNil(PointerCalibrationMode.verifyOnly.cachedAdmission(
+                    input: input, size: size, provenAbsoluteSize: curve == nil ? size : nil))
                 if changed {
                     XCTAssertNil(admission)
                     XCTAssertFalse(input.isPointerReady)
@@ -147,6 +150,147 @@ final class PointerModeCacheTests: XCTestCase {
             }
         }
         XCTAssertTrue(reports.isEmpty)
+    }
+
+    func testRelativeMatchSurvivesLateUSBIdentityWithoutARequirementFile() throws {
+        let host = UUID(), session = UUID()
+        let id = PointerCalibrationJobs.Identity(screenID: UUID().uuidString, host: host, session: session)
+        let binding = PointerCalibrationJobs.MotionBinding(identity: id, capture: UUID(), routeGeneration: UUID(), size: size)
+        var jobs = PointerCalibrationJobs()
+        jobs.recordRelative(binding)
+        func profile(_ udid: String?) -> DeviceRegistry.PointerProfile {
+            .init(host: host, udid: udid, size: size, liveAbsoluteSize: jobs.usesAbsolute(binding) ? size : nil,
+                returningToBLE: false, system: original, directory: directory)
+        }
+        XCTAssertTrue(profile(nil).physicalIdentityUnresolved)
+        XCTAssertFalse(RelativePointerCalibration.requiresCalibration(host: host, screenID: phone, directory: directory))
+        for hasCurve in [false, true] {
+            if hasCurve { try curve(host: host).saveVerified(directory: directory, system: original) }
+            let resolved = profile(phone)
+            XCTAssertFalse(resolved.physicalIdentityUnresolved)
+            XCTAssertNil(resolved.provenAbsoluteSize)
+            let input = DeviceInput(host: host, session: session, calibration: resolved.calibration,
+                calibrationRequired: resolved.calibrationRequired, screenSize: { self.size },
+                reportSender: { _, _ in XCTFail("Uncalibrated input must not send coordinates") },
+                reportReadiness: { _, _, _ in true })
+            let admission = PointerCalibrationMode.automatic.cachedAdmission(
+                input: input, size: size, provenAbsoluteSize: resolved.provenAbsoluteSize)
+            XCTAssertEqual(input.isPointerReady, hasCurve)
+            if hasCurve {
+                XCTAssertEqual(admission?.response(screenID: id.screenID)["state"], "reused")
+            } else {
+                XCTAssertNil(admission)
+                let status = try XCTUnwrap(input.pointerStatus["calibration"] as? [String: Any])
+                XCTAssertEqual(status["sessionVerified"] as? Bool, false)
+                XCTAssertThrowsError(try input.tap(x: 0.5, y: 0.5))
+                XCTAssertTrue(jobs.begin(id, retry: false))
+                let result = try PointerCalibrationMode.automatic.measure(
+                    relativeMatched: jobs.matchedRelative(binding),
+                    verifyAbsolute: { XCTFail("Should not repeat discovery"); return true },
+                    measureRelative: { "measured" })
+                guard case .measuredRelative("measured") = result else { return XCTFail("Expected relative calibration") }
+                jobs.finish(id, failure: nil, saved: true)
+            }
+        }
+    }
+
+    func testAbsoluteAdmissionRequiresProofForCurrentSizeOrVerifiedReturnToBLE() throws {
+        let host = UUID()
+        try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
+        let input = DeviceInput(host: host, session: UUID(), reportReadiness: { _, _, _ in true })
+        func admission(_ proof: CGSize?) -> String? {
+            PointerCalibrationMode.automatic.cachedAdmission(input: input, size: size, provenAbsoluteSize: proof)?
+                .response(screenID: phone)["state"]
+        }
+        XCTAssertNil(admission(nil))
+        XCTAssertNil(admission(CGSize(width: 1334, height: 750)))
+        for returning in [false, true] {
+            let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size, liveAbsoluteSize: nil,
+                returningToBLE: returning, system: updated, directory: directory)
+            XCTAssertEqual(profile.calibrationRequired, !returning)
+            XCTAssertEqual(admission(profile.provenAbsoluteSize), returning ? "already_absolute" : nil)
+        }
+    }
+
+    func testForceRematchesOnlyAvailableChannelWithoutChangingAutomaticPolicy() throws {
+        let host = UUID()
+        var hid = HIDConnectionState()
+        hid.subscribe(.report(.absolutePointer), host: host)
+        hid.subscribe(.report(.relativeMouse), host: host)
+        let session = try XCTUnwrap(hid.sessions[host])
+        let id = PointerCalibrationJobs.Identity(screenID: phone, host: host, session: session)
+        let binding = PointerCalibrationJobs.MotionBinding(identity: id, capture: UUID(), routeGeneration: UUID(), size: size)
+        var jobs = PointerCalibrationJobs()
+        jobs.recordAbsolute(binding)
+        try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
+        func reports() -> Set<ReportID> {
+            Set([ReportID.absolutePointer, .relativeMouse].filter { hid.isReady(report: $0, host: host, session: session) })
+        }
+        let absolute = PointerModeCache.Decision.absolute
+        XCTAssertFalse(absolute.probes(reports: reports(), force: true).relative)
+        XCTAssertFalse(PointerModeCache.Decision.relative.probes(reports: reports(), force: true).absolute)
+        hid.unsubscribe(.report(.absolutePointer), host: host)
+        XCTAssertEqual(hid.sessions[host], session)
+        XCTAssertFalse(absolute.probes(reports: reports()).relative)
+        let forced = absolute.probes(reports: reports(), force: true)
+        XCTAssertFalse(forced.absolute)
+        XCTAssertTrue(forced.relative)
+        jobs.recordRelative(binding)
+        XCTAssertFalse(jobs.usesAbsolute(binding))
+        for hasCurve in [false, true] {
+            if hasCurve {
+                try curve(host: host).saveVerified(directory: directory, system: original)
+                try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
+            }
+            let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
+                liveAbsoluteSize: jobs.usesAbsolute(binding) ? size : nil, returningToBLE: false,
+                system: original, directory: directory)
+            XCTAssertEqual(profile.calibrationRequired, !hasCurve)
+            let input = DeviceInput(host: host, session: session, calibration: profile.calibration,
+                calibrationRequired: profile.calibrationRequired, screenSize: { self.size },
+                reportReadiness: { hid.isReady(report: $0, host: $1, session: $2) })
+            XCTAssertEqual(input.isPointerReady, hasCurve)
+            let admission = PointerCalibrationMode.automatic.cachedAdmission(
+                input: input, size: size, provenAbsoluteSize: profile.provenAbsoluteSize)
+            XCTAssertEqual(admission?.response(screenID: phone)["state"], hasCurve ? "reused" : nil)
+            XCTAssertEqual(PointerModeCache.load(udid: phone, directory: directory)?.mode, .absolute)
+        }
+        let none = absolute.probes(reports: [], force: true)
+        XCTAssertFalse(none.absolute || none.relative)
+        XCTAssertTrue(PointerModeCache.Decision.relative.probes(reports: [.absolutePointer], force: true).absolute)
+        XCTAssertFalse(PointerModeCache.Decision.relative.probes(reports: [.absolutePointer]).absolute)
+    }
+
+    func testCacheHitNeedsItsOwnLiveReportEvenWhileKeyboardKeepsSessionAlive() throws {
+        let profile = curve()
+        let host = profile.host
+        var hid = HIDConnectionState()
+        hid.subscribe(.report(.keyboard), host: host)
+        let session = try XCTUnwrap(hid.sessions[host])
+        for relative in [false, true] {
+            let required: ReportID = relative ? .relativeMouse : .absolutePointer
+            let other: ReportID = relative ? .absolutePointer : .relativeMouse
+            let input = DeviceInput(host: host, session: session, calibration: relative ? profile : nil,
+                screenSize: { self.size }, reportReadiness: { hid.isReady(report: $0, host: $1, session: $2) })
+            func admission() -> [String: String]? {
+                PointerCalibrationMode.automatic.cachedAdmission(
+                    input: input, size: size, provenAbsoluteSize: relative ? nil : size)?.response(screenID: phone)
+            }
+            hid.subscribe(.report(required), host: host)
+            XCTAssertEqual(admission()?["state"], relative ? "reused" : "already_absolute")
+            hid.unsubscribe(.report(required), host: host)
+            XCTAssertEqual(hid.sessions[host], session)
+            XCTAssertFalse(input.isPointerReady)
+            XCTAssertEqual(admission()?["state"], "not_started")
+            XCTAssertEqual(admission()?["reason"], StringsAPI.current.calibrationRequiresPointerSubscription)
+            hid.subscribe(.report(other), host: host)
+            XCTAssertEqual(admission()?["state"], "not_started")
+            hid.unsubscribe(.report(other), host: host)
+            hid.subscribe(.report(required), host: host)
+            XCTAssertTrue(input.isPointerReady)
+            XCTAssertEqual(admission()?["state"], relative ? "reused" : "already_absolute")
+            hid.unsubscribe(.report(required), host: host)
+        }
     }
 
     func testUSBMetadataIncludesBuildAndDoesNotApplyUSBMinimumVersionToBLE() throws {

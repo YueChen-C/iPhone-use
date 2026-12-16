@@ -58,6 +58,18 @@ final class PointerCalibrationJobsTests: XCTestCase {
             size: CGSize(width: 750, height: 1334))
         jobs.recordRelative(proof)
         XCTAssertTrue(jobs.matchedRelative(proof))
+        for different in [
+            PointerCalibrationJobs.Identity(screenID: "other", host: id.host, session: id.session),
+            .init(screenID: id.screenID, host: UUID(), session: id.session),
+            .init(screenID: id.screenID, host: id.host, session: UUID()),
+        ] {
+            XCTAssertFalse(jobs.matchedRelative(.init(identity: different, capture: proof.capture,
+                routeGeneration: proof.routeGeneration, size: proof.size)))
+        }
+        XCTAssertFalse(jobs.matchedRelative(.init(identity: id, capture: UUID(),
+            routeGeneration: proof.routeGeneration, size: proof.size)))
+        XCTAssertFalse(jobs.matchedRelative(.init(identity: id, capture: proof.capture,
+            routeGeneration: proof.routeGeneration, size: CGSize(width: 1334, height: 750))))
         XCTAssertFalse(jobs.matchedRelative(.init(identity: id, capture: proof.capture,
             routeGeneration: UUID(), size: proof.size)))
         jobs.recordAbsolute(proof)
@@ -67,6 +79,25 @@ final class PointerCalibrationJobsTests: XCTestCase {
         XCTAssertFalse(jobs.usesAbsolute(proof))
         jobs.invalidate(screenID: id.screenID)
         XCTAssertFalse(jobs.matchedRelative(proof))
+    }
+
+    func testRelativeRematchAfterCompletedAbsoluteJobAllowsOneNewCalibration() {
+        var jobs = PointerCalibrationJobs()
+        let id = PointerCalibrationJobs.Identity(screenID: "phone", host: UUID(), session: UUID())
+        let proof = PointerCalibrationJobs.MotionBinding(identity: id, capture: UUID(), routeGeneration: UUID(),
+            size: CGSize(width: 750, height: 1334))
+        XCTAssertTrue(jobs.begin(id, retry: true, mode: .recalibrate))
+        jobs.recordAbsolute(proof)
+        jobs.finish(id, failure: nil)
+        jobs.recordRelative(proof)
+        XCTAssertFalse(jobs.usesAbsolute(proof))
+        XCTAssertTrue(jobs.matchedRelative(proof))
+        XCTAssertTrue(jobs.begin(id, retry: false), "A previous absolute success must not suppress a missing curve")
+        jobs.recordRelative(proof)
+        XCTAssertFalse(jobs.begin(id, retry: false))
+        jobs.finish(id, failure: nil, saved: true)
+        jobs.recordRelative(proof)
+        XCTAssertFalse(jobs.begin(id, retry: false), "Repeated matching must not reset a relative job")
     }
 
     func testManualFailurePreservesExistingProofAndDoesNotMovePhoneAgainAutomatically() {

@@ -10,9 +10,13 @@ struct PointerModeCache: Codable, Equatable {
 
         /// A partial subscription is common during reconnect. Wait for our
         /// report instead of silently switching a known phone to the other mode.
-        func probes(reports: Set<ReportID>) -> (absolute: Bool, relative: Bool) {
-            (self != .relative && reports.contains(.absolutePointer),
-             self != .absolute && reports.contains(.relativeMouse))
+        func probes(reports: Set<ReportID>, force: Bool = false) -> (absolute: Bool, relative: Bool) {
+            let absolute = reports.contains(.absolutePointer)
+            let relative = reports.contains(.relativeMouse)
+            // Explicit rematching may use the only available channel, but
+            // must not re-test both modes when the preferred one is present.
+            if force && absolute != relative { return (absolute, relative) }
+            return (self != .relative && absolute, self != .absolute && relative)
         }
     }
 

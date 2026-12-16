@@ -618,13 +618,15 @@ curl -s -X POST http://127.0.0.1:7390/home \
 - 首次使用或没有可用记录：按实际订阅和落点判断。需要相对模式而没有可用曲线时，程序通过 USB 画面测量位移并验证后保存。已知模式的报告尚未就绪时等待订阅；若设置变了或长期无法匹配，可用「重新校验」绕过缓存。
 - 原来使用相对模式的设备：检测到 iOS 版本变化，或新旧构建号均可读且不同，才重新检查是否支持绝对模式。通过后记住绝对模式；若仍需相对模式，先复验原曲线，通过就复用，复验前暂停精确坐标输入。暂时读不到版本不视为升级，也不清除已知版本。没有历史版本时，以首次读到的版本为基准。
 
-在 `GET /status` 中查看 `pointer.calibration.mode`、`pointer.calibration.requiresSystemVerification` 和可用时的 `pointer.iosVersion`、`pointer.iosBuild`。正常命中缓存时，`POST /calibration/auto` 返回 `already_absolute` 或 `reused`，不启动测量任务。
+在 `GET /status` 中查看 `pointer.calibration.mode`、`pointer.calibration.requiresSystemVerification` 和可用时的 `pointer.iosVersion`、`pointer.iosBuild`。正常命中缓存时，`POST /calibration/auto` 返回 `already_absolute` 或 `reused`，不启动测量任务。若当前模式对应的指针报告尚未订阅，即使键盘仍在线，也会返回 `not_started` 和订阅提示。恢复订阅后再试，发送坐标操作前检查 `pointer.ready`。
 
 自动测量状态可在 `/status` 的 `pointer.automaticCalibration` 查看。窗口鼠标、键盘或 API 的实际输入会中止后台探测或测量，优先处理用户操作；尚无有效曲线时，精确坐标操作仍会提示尚未就绪。背景动画、指针隐藏或变形、屏幕边缘裁切等可能使测量失败；失败不会保存新配置，也不会在同一会话中无限重测。保持画面静止后，可统一重试：`curl -s -X POST http://127.0.0.1:7390/calibration/auto -d '{}'`。只有复验确认原曲线不匹配且新曲线通过验证，或补充验证了对角模型时，才自动更新已有曲线。
 
 若蓝牙坐标接口返回 `physical_identity_unresolved`，解锁 iPhone、确认已信任此 Mac，然后只连接这一台手机。如果采集 ID 是 UUID 且已有历史绑定，工作台「重新校验」会显示「正在复验 USB 身份…」，随后按需显示蓝牙匹配和指针校验状态。身份复验可能需要几秒。
 
 `POST /calibration/auto` 立即返回校准受理结果。物理身份未确认时，先发一次 `POST /match`（请求体 `{}`），再轮询 `GET /status`。`/match` 的响应可能早于身份复验完成。等目标设备的 `capture.screens[].profileIdentityResolved` 为 `true`，且设备已匹配蓝牙，再调用 `POST /calibration/auto`，传入 `{"device":"<完整设备ID>"}`。等待超时后，检查 USB 信任状态和画面是否可用。
+
+如果先匹配到相对指针、后确认 USB 身份，在画面关联、蓝牙连接、输入路由和尺寸均未变化时，程序会直接复用该手机的有效曲线，或在缺少曲线时进入相对测量。没有校准文件不代表绝对定位已经通过验证。
 
 网页脚本可用于额外诊断、验证候选模板或重新测量已有曲线。运行 `python3 scripts/calibrate-pointer.py --auto --device '<完整设备ID>'`，只有检查不通过才重新测量。脚本要求采集 ID 本身是 USB UDID。采集 ID 为 UUID 时，可在工作台用「重新校验」。公共换算公式和稳定模板见[跨设备指针模型](pointer-model.md)。
 
@@ -676,7 +678,7 @@ curl -s http://127.0.0.1:7390/pair \
   -d '{"device":"<完整设备ID>","host":"<蓝牙host UUID>"}'
 ```
 
-`force` 会重新尝试匹配当前屏幕，并非清空全部历史数据；没有找到新匹配的屏幕会保留原映射。旧客户端传入的 `probe` 字段仍会被接受，但它本身不会强制对健康且已验证的关联重复运动探测；需要重测时使用 `force:true`。响应中的 `matching.phase` 与 `matching.reason` 会说明当前阻塞阶段；`matched` 仍只列出本次新提交的关联。
+`force:true` 会重新尝试匹配当前屏幕，不清空历史数据；没有找到新匹配的屏幕会保留原映射。与普通重连不同，强制匹配时若只订阅了一个指针通道，可以用该通道重新验证运动轨迹。两个通道均可用时仍优先使用已记录的模式。旧客户端传入的 `probe` 字段仍会被接受，但它本身不会强制对健康且已验证的关联重复运动探测。响应中的 `matching.phase` 与 `matching.reason` 会说明当前阻塞阶段；`matched` 仍只列出本次新提交的关联。
 
 ## 配置、数据与录屏
 

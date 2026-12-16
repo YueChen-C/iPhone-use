@@ -821,6 +821,38 @@ final class RelativePointerCalibrationTests: XCTestCase {
                 host: host, screenID: "00008030-001A690E2EC3802E", directory: directory))
     }
 
+    func testDamagedOrConflictingLegacyTemplatesBlockValidHostHistoryUntilRemoved() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = "00008030-001A690E2EC3802E"
+        let original = profile(screenID: id)
+        try save(original, in: directory)
+        let host = UUID()
+        let templates = directory.appendingPathComponent("by-screen", isDirectory: true)
+        try FileManager.default.createDirectory(at: templates, withIntermediateDirectories: true)
+        func legacyURL(_ name: String) -> URL {
+            templates.appendingPathComponent(name.utf8.map { String(format: "%02x", $0) }.joined() + ".json")
+        }
+        let dashed = legacyURL(id.lowercased())
+        let compact = legacyURL(id.replacingOccurrences(of: "-", with: "").lowercased())
+        func load() -> RelativePointerCalibration? {
+            RelativePointerCalibration.loadMatchingScreen(host: host, screenSize: nil, screenID: id, directory: directory)
+        }
+        try JSONEncoder().encode(original).write(to: dashed)
+        let conflict = RelativePointerCalibration(host: original.host, screenWidth: 100, screenHeight: 200,
+            reportInterval: 0.01, distances: [0, 2, 4, 9, 21], screenID: id)
+        try JSONEncoder().encode(conflict).write(to: compact)
+        XCTAssertNil(load(), "Conflicting templates must not expose the host copy")
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(host: host, screenID: id, directory: directory))
+        try FileManager.default.removeItem(at: dashed)
+        try Data("broken".utf8).write(to: compact)
+        XCTAssertNil(load(), "A damaged template is not a missing template")
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(host: host, screenID: id, directory: directory))
+        try FileManager.default.removeItem(at: compact)
+        XCTAssertEqual(load()?.distances, original.distances)
+        XCTAssertEqual(load()?.host, host)
+    }
+
     func testLegacyLowercaseAndCompactScreenProfilesReuseCanonicalPhysicalIdentity() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
