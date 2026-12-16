@@ -179,7 +179,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     /// bytes again before the old callback returns.
     private var draftRevisions: [String: UInt64] = [:]
     private var listFingerprint = ""
-    private var isUpdating = false
+    private var refreshGate = WorkbenchRefreshGate()
     private var message = ""
     private var textBusyIDs: Set<String> = []
     private struct PointerCheck {
@@ -416,8 +416,12 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
 
     func refresh(devices: [Device], independentIDs: Set<String>) {
         guard !preview else { return }
-        isUpdating = true
-        defer { isUpdating = false }
+        guard refreshGate.beginUpdate() else { return }
+        defer {
+            if refreshGate.endUpdate() {
+                refreshPresentation()
+            }
+        }
         let currentDevices = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
         pointerChecks = pointerChecks.filter { id, check in
             guard let current = currentDevices[id], let previous = liveDevices[id] else { return false }
@@ -434,7 +438,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             cards[device.id] = card
             controller.controlView.onInteraction = { [weak self] in self?.select(device.id, focusPhone: false) }
             controller.onPresentationChanged = { [weak self] in
-                guard let self, !self.isUpdating else { return }
+                guard let self, self.refreshGate.notePresentationChanged() else { return }
                 self.refreshPresentation()
             }
         }
@@ -1236,6 +1240,35 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         infoPreviousResponder = nil
     }
 
+}
+
+struct WorkbenchRefreshGate {
+    private(set) var isUpdating = false
+    private(set) var needsFollowUp = false
+
+    mutating func beginUpdate() -> Bool {
+        if isUpdating {
+            needsFollowUp = true
+            return false
+        }
+        isUpdating = true
+        return true
+    }
+
+    mutating func notePresentationChanged() -> Bool {
+        if isUpdating {
+            needsFollowUp = true
+            return false
+        }
+        return true
+    }
+
+    mutating func endUpdate() -> Bool {
+        isUpdating = false
+        guard needsFollowUp else { return false }
+        needsFollowUp = false
+        return true
+    }
 }
 
 enum WorkbenchConfiguration {
