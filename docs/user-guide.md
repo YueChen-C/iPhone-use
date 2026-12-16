@@ -21,7 +21,7 @@
 
 在 Mac 上查看并操作真实 iPhone，也可以通过 MCP 让 AI Agent 使用手机。
 
-项目通过 **USB 采集屏幕**，默认通过 **Bluetooth LE HID 发送鼠标和键盘输入**。当前开发分支也提供需显式选择的[实验性原生 USB 单点触控](#实验性原生-usb-触控)，不依赖蓝牙发送所支持的触控动作。手机端无需安装应用，无需越狱；默认蓝牙方案不需要 Apple 开发者账号。
+项目通过 **USB 采集屏幕**，支持 **Bluetooth LE HID 鼠标和键盘输入**，也支持[实验性原生 USB 单点触控](#实验性原生-usb-触控)。手机端无需安装应用，无需越狱；蓝牙方案不需要 Apple 开发者账号。
 
 **本地使用直接运行 Swift 可执行文件即可，无需先打包 `.app`，无需开发者证书或手动签名。** 相机与蓝牙权限仍需按 macOS 提示授权。
 
@@ -159,8 +159,7 @@ USB 拔插后若某条采集流一直没有首帧，程序会对该空流自动�
 
 ## 实验性原生 USB 触控
 
-**当前仅为开发分支的实验功能，不是全机型兼容或发布就绪声明。** 默认仍选 Bluetooth，
-原配对、键盘、指针校准流程不变；USB 不自动接管蓝牙动作，也不在失败后自动重放。
+**当前仅为开发分支的实验功能，不是全机型兼容或发布就绪声明。** 没有保存或手动指定输入方式时，iOS 17.3 及以上设备在 USB 身份确认后默认选择 USB 触控；旧版本或无法读取版本时默认选择蓝牙。首次连接若先读到版本、后建立画面 UUID 与 USB UDID 的绑定，应用会在绑定确认后继续准备 USB，无需重新选择。等待期间手动选中的蓝牙不会被覆盖。USB 准备失败不会自动改用蓝牙，也不重放输入。
 
 ### 前提与支持范围
 
@@ -488,6 +487,7 @@ claude mcp add iphone-use -- "$PWD/.build/release/iphone-use" mcp
 | 工具 | 参数 | 用途 |
 | --- | --- | --- |
 | `list_devices` | 无 | 列出已连接的手机 |
+| `rediscover_pointer` | `device` 或 `device_id`，单机可省略 | 蓝牙指针失准时，绕过模式缓存重测指定手机。返回匹配和校准受理结果，不自动截图 |
 | `screenshot` | 无必填参数 | 获取截图 |
 | `move_pointer` | `x`, `y` | 只移动指针，截图检查实际落点 |
 | `adjust_pointer` | `dx`, `dy`，均为 `-32...32` 的整数 | 用相对 HID 计数微调指针，不点击 |
@@ -575,10 +575,12 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/home` | 返回主屏幕 |
 | POST | `/power` | 短按电源键约 80 毫秒后释放；USB 使用 Indigo，BLE 使用 Consumer；作用由 iOS 当前状态决定 |
 | POST | `/volume_up` / `/volume_down` | 短按音量加/减；USB 使用 Indigo，BLE 使用 Consumer |
-| POST | `/match` | 可选 `force`、`probe`，重新匹配屏幕与蓝牙连接 |
+| POST | `/match` | `force:true` 重新匹配连接；`rediscover:true` 仅重测指定手机的指针模式，多机必须传完整 `device` ID。兼容字段 `probe:true` 不强制重测已有匹配 |
 | POST | `/pair` | `device`, `host`，手动指定对应关系 |
-| POST | `/calibration/auto` | 重试缺少配置的手机；省略 `device` 时处理所有连接设备；`verifyOnly:true` 只测量验证，不保存 |
+| POST | `/calibration/auto` | 重试缺少配置的手机。省略 `device` 时检查所有连接设备。`verifyOnly:true` 只测量验证，不保存。响应的 `calibrationStart` 按设备报告 `started`、`already_absolute`、`reused` 或带原因的 `not_started`，运行进度见 `/status` |
 | POST | `/calibration/reload` | 热加载指定手机的配置 |
+
+`POST /match` 返回的 `matching.reason` 随应用语言变化，供用户阅读。脚本和 Agent 用 `matching.phase` 判断匹配结果，按需读取 `matching.probeStage` 定位探针阶段。
 
 `/tap`、`/move`、`/swipe` 支持以下坐标方式，原点均为画面左上角：
 
@@ -605,15 +607,34 @@ curl -s -X POST http://127.0.0.1:7390/home \
 
 ## 指针校准
 
-工作台的 **输入后端 → 蓝牙 → 重新校验** 对所有 iOS 版本开放，只校验当前设备。保持手机解锁、打开辅助触控并让画面静止；校验只移动指针，不发送点击。程序先检查绝对指针能否准确落点：验证通过则本次连接使用绝对指针，保留已保存的相对曲线；否则尝试测量相对位移，验证通过才保存新曲线。校验失败不会覆盖原配置。USB Touch 直接使用触摸坐标，不需要此校验。
+工作台的 **输入后端 → 蓝牙 → 重新校验** 对所有 iOS 版本开放，只校验当前设备。保持手机解锁、打开辅助触控并让画面静止；校验只移动指针，不发送点击。程序先检查绝对指针能否准确落点：验证通过则记住绝对模式，旧相对曲线只作备用；否则尝试测量相对位移，验证通过才保存新曲线。校验失败不会覆盖原配置。USB Touch 直接使用触摸坐标，不需要此校验。
 
 如果提示「蓝牙连接尚未匹配」，可点「重新匹配蓝牙」只确认连接与当前画面的对应关系，也可以直接点「重新校验」，先匹配再校验指针。不需要断开或取消配对；无法可靠确定当前设备对应哪条蓝牙连接时不会发送输入。
 
-默认定位模式为 `absolute`。首次匹配发现手机需要相对模式、且缺少有效配置时，主程序会自动通过 USB 画面测量 HID 位移与屏幕位移的关系，通过往返、垂直和实际目标落点检查后保存。手机保持解锁、画面静止即可，无需逐台打开网页。窗口和 API 共用该校准，重连后按手机身份复用。
+自动模式按物理 iPhone 的 USB UDID 记住最近一次验证成功的模式，不按机型或 iOS 大版本猜测能力。新蓝牙会话仍需用短轨迹确认连接对应哪块画面；看到指针移动不一定是在校准。
 
-自动测量状态可在 `/status` 的 `pointer.automaticCalibration` 查看。窗口鼠标、键盘或 API 的实际输入会中止后台探测或测量，优先处理用户操作；尚无有效曲线时，精确坐标操作仍会提示尚未就绪。背景动画、指针隐藏或变形、屏幕边缘裁切等可能使测量失败；失败不会保存新配置，也不会在同一会话中无限重测。保持画面静止后，可统一重试：`curl -s -X POST http://127.0.0.1:7390/calibration/auto -d '{}'`。已有配置不会被自动替换。
+- 已验证绝对模式：即使 iOS 版本或构建号变化，也继续使用绝对模式，不重新校准，不自动切回相对模式。新蓝牙会话只做绝对轨迹匹配，保留的旧相对曲线不会覆盖这个选择。
+- 相对模式且有同一手机、同分辨率的有效曲线：只做相对轨迹匹配，不测绝对落点，不重复测量 32 档位移。旧版只有有效曲线时也按相对模式处理。
+- 首次使用或没有可用记录：按实际订阅和落点判断。需要相对模式而没有可用曲线时，程序通过 USB 画面测量位移并验证后保存。已知模式的报告尚未就绪时等待订阅；若设置变了或长期无法匹配，可用「重新校验」绕过缓存。
+- 原来使用相对模式的设备：检测到 iOS 版本变化，或新旧构建号均可读且不同，才重新检查是否支持绝对模式。通过后记住绝对模式；若仍需相对模式，先复验原曲线，通过就复用，复验前暂停精确坐标输入。暂时读不到版本不视为升级，也不清除已知版本。没有历史版本时，以首次读到的版本为基准。
 
-网页脚本可用于额外诊断、验证候选模板或重新测量已有曲线：`python3 scripts/calibrate-pointer.py --auto --device '<完整设备ID>'`。只有检查不通过才重新测量。公共换算公式、自动适配和稳定模板的说明见[跨设备指针模型](pointer-model.md)。以下为可选的网页诊断步骤：
+`GET /status` 中的 `pointer.iosVersionPending: true` 表示正在检查当前设备的系统版本。此时暂停使用旧相对曲线，坐标请求不会排队重放，`POST /calibration/auto` 对该曲线返回 `not_started`。检查结束后，版本相同可直接复用；系统有变化则先复验；读取失败不视为升级。已证明的绝对定位不需要等待相对曲线复验。
+
+在 `GET /status` 中查看 `pointer.calibration.mode`、`pointer.calibration.requiresSystemVerification` 和可用时的 `pointer.iosVersion`、`pointer.iosBuild`。正常命中缓存时，`POST /calibration/auto` 返回 `already_absolute` 或 `reused`，不启动测量任务。若当前模式对应的指针报告尚未订阅，即使键盘仍在线，也会返回 `not_started` 和订阅提示。恢复订阅后再试，发送坐标操作前检查 `pointer.ready`。
+
+**缓存显示绝对模式，但实际落点已偏移时**，可用 `POST /match` 传 `rediscover:true`，或调用 MCP `rediscover_pointer({"device":"<完整设备ID>"})`。单机可省略设备 ID。先确认 `GET /devices` 返回 `supportsPointerRediscovery:true`，否则请更新并重启主程序，旧版可能忽略参数。此操作会移动指针，不要在启动、重连或轮询中自动调用。
+
+两种报告都已订阅时，先检查绝对落点；命中就结束，不再测相对指针。绝对轨迹未命中且相对轨迹匹配时，先复验同尺寸旧曲线，缺少可用曲线或确认失准才完整测量。运动匹配成功（`matching.probeStage: "motion_verified"`）不代表校准已完成：`calibrationStart[].state` 为 `already_absolute` 表示本次已验证绝对定位，`started` 表示相对任务已受理，`not_started` 时请检查 `reason`。任务启动后用 `GET /status` 查看目标手机的 `pointer.automaticCalibration`，确认完成且 `pointer.ready` 为 `true` 再执行坐标操作。
+
+自动测量状态可在 `/status` 的 `pointer.automaticCalibration` 查看。窗口鼠标、键盘或 API 的实际输入会中止后台探测或测量，优先处理用户操作；尚无有效曲线时，精确坐标操作仍会提示尚未就绪。背景动画、指针隐藏或变形、屏幕边缘裁切等可能使测量失败；失败不会保存新配置，也不会在同一会话中无限重测。保持画面静止后，可统一重试：`curl -s -X POST http://127.0.0.1:7390/calibration/auto -d '{}'`。只有复验确认原曲线不匹配且新曲线通过验证，或补充验证了对角模型时，才自动更新已有曲线。
+
+若蓝牙坐标接口返回 `physical_identity_unresolved`，解锁 iPhone、确认已信任此 Mac，然后只连接这一台手机。如果采集 ID 是 UUID 且已有历史绑定，工作台「重新校验」会显示「正在复验 USB 身份…」，随后按需显示蓝牙匹配和指针校验状态。身份复验可能需要几秒。
+
+`POST /calibration/auto` 立即返回校准受理结果。物理身份未确认时，先发一次 `POST /match`（请求体 `{}`），再轮询 `GET /status`。`/match` 的响应可能早于身份复验完成。等目标设备的 `capture.screens[].profileIdentityResolved` 为 `true`，且设备已匹配蓝牙，再调用 `POST /calibration/auto`，传入 `{"device":"<完整设备ID>"}`。等待超时后，检查 USB 信任状态和画面是否可用。
+
+如果先匹配到相对指针、后确认 USB 身份，在画面关联、蓝牙连接、输入路由和尺寸均未变化时，程序会直接复用该手机的有效曲线，或在缺少曲线时进入相对测量。没有校准文件不代表绝对定位已经通过验证。
+
+网页脚本可用于额外诊断、验证候选模板或重新测量已有曲线。运行 `python3 scripts/calibrate-pointer.py --auto --device '<完整设备ID>'`，只有检查不通过才重新测量。脚本要求采集 ID 本身是 USB UDID。采集 ID 为 UUID 时，可在工作台用「重新校验」。公共换算公式和稳定模板见[跨设备指针模型](pointer-model.md)。
 
 1. 保持主程序运行，确认 USB 画面可用且手机已匹配蓝牙连接。
 2. 让 iPhone 能通过局域网访问 Mac，通常将两者连接到同一 Wi-Fi。
@@ -653,9 +674,14 @@ python3 scripts/calibrate-pointer.py \
 需要重新匹配时：
 
 ```sh
-# 重新匹配当前屏幕，并强制通过指针探测确认对应关系
+# 重新检查当前屏幕；任何新增关联仍必须通过指针运动证明
 curl -s http://127.0.0.1:7390/match \
-  -H 'Content-Type: application/json' -d '{"force":true,"probe":true}'
+  -H 'Content-Type: application/json' -d '{"force":true}'
+
+# 仅在指针失准时：忽略指定手机的模式缓存，重测指针（单机可省略 device）
+curl -s http://127.0.0.1:7390/match \
+  -H 'Content-Type: application/json' \
+  -d '{"rediscover":true,"device":"<完整设备ID>"}'
 
 # 手动关联：host 取自 /status 的 unmatchedHosts
 curl -s http://127.0.0.1:7390/pair \
@@ -663,7 +689,7 @@ curl -s http://127.0.0.1:7390/pair \
   -d '{"device":"<完整设备ID>","host":"<蓝牙host UUID>"}'
 ```
 
-`force` 会重新尝试匹配当前屏幕，并非清空全部历史数据；没有找到新匹配的屏幕会保留原映射。
+`force:true` 会重新尝试匹配当前屏幕，不清空历史数据；没有找到新匹配的屏幕会保留原映射。与普通重连不同，强制匹配时若只订阅了一个指针通道，可以用该通道重新验证运动轨迹。两个通道均可用时仍优先使用已记录的模式。**只有 `rediscover:true` 明确绕过模式缓存**，即使同时传入 `force:true` 也只重测目标手机。旧客户端传入的 `probe` 字段仍会被接受，但它本身不会强制对健康且已验证的关联重复运动探测。响应中的 `matching.phase` 与 `matching.reason` 会说明当前阻塞阶段；`matched` 只列出本次提交的关联，包括显式重测后重新确认的关联。
 
 ## 配置、数据与录屏
 
@@ -680,6 +706,7 @@ curl -s http://127.0.0.1:7390/pair \
 
 - `pairings.json`：USB 设备与蓝牙 host 的映射。
 - `pointer-calibration/<host>.json`：绑定 USB 设备身份与分辨率的校准文件。同一手机重新配对后可复用匹配的校准，不按机型共享。
+- `pointer-calibration/modes/<USB ID 的 UTF-8 十六进制>.json`：每台手机的指针模式及可用的 iOS 版本、构建号，不替代蓝牙连接归属验证。
 - `pointer-calibration/by-screen/<USB ID 的 UTF-8 十六进制>.json`：最近成功测量的稳定模板；优先于旧蓝牙身份下的历史曲线，重新配对后按 USB 身份复用。
 
 录屏需要安装 `ffmpeg`，并保持主程序运行：

@@ -517,9 +517,14 @@ final class PhoneControlView: NSView {
             DeviceRegistry.shared.all().first { $0.id == id }
         }
         let connection = current.map { device in
-            ControlDeviceBinding.Connection(
-                deviceID: device.id, captureID: ObjectIdentifier(device.screen), host: usbSelected ? nil : device.host,
-                session: usbSelected ? nil : device.host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) })
+            let host = usbSelected ? nil : device.host
+            // Match the registry's profile cache key without resolving an input
+            // on AppKit. Both lookups read published state; neither starts USB work.
+            let profileID = host == nil ? nil : DeviceRegistry.shared.profileIdentity(for: device.screen)
+            return ControlDeviceBinding.Connection(
+                deviceID: device.id, captureID: ObjectIdentifier(device.screen), host: host,
+                session: host.flatMap { HIDPeripheral.shared.connectionSession(for: $0) },
+                profileID: profileID, inspection: USBInputController.shared.pointerSystem(for: device.screen, udid: profileID))
         }
         // BLE rematching must not discard a version notice for the same phone.
         if device?.screen !== current?.screen {
@@ -752,6 +757,10 @@ struct ControlDeviceBinding {
         let captureID: ObjectIdentifier
         let host: UUID?
         let session: UUID?
+        // The same capture and BLE session can outlive a blocked input. In
+        // particular, .checking and .finished(nil) both have a nil version.
+        let profileID: String?
+        let inspection: USBInputController.PointerSystem
     }
 
     struct Request: Equatable {

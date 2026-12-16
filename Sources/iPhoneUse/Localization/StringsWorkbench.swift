@@ -17,6 +17,7 @@ struct StringsWorkbench: LocalizedTable {
     let experimental: String
     let recalibrate: String
     let recalibrating: String
+    let verifyingCalibrationIdentity: String
     let bluetoothMatchRetry: String
     let bluetoothMatching: String
     let bluetoothMatchFailed: String
@@ -66,7 +67,7 @@ struct StringsWorkbench: LocalizedTable {
         grid: "平铺", focus: "聚焦", current: "当前控制设备", onlyCurrent: "操作仅作用于此设备", noDevice: "连接你的第一台 iPhone",
         waitingNativeCapture: "iPhone 已通过 USB 连接，正在等待画面",
         guide: "USB 连接并信任此 Mac，允许相机权限用于投屏。iOS 17.3 及以上默认 USB 触控；旧系统默认蓝牙，需完成配对与辅助触控设置。", inputBackend: "输入后端", experimental: "USB Touch · 实验性",
-        recalibrate: "重新校验", recalibrating: "校验中…",
+        recalibrate: "重新校验", recalibrating: "正在校验指针…", verifyingCalibrationIdentity: "正在复验 USB 身份…",
         bluetoothMatchRetry: "重新匹配蓝牙", bluetoothMatching: "正在匹配蓝牙…", bluetoothMatchFailed: "蓝牙匹配未通过",
         bluetoothMatchAmbiguous: "无法唯一确定这台 iPhone 的蓝牙连接。请确认当前设备已连接后再试。",
         bluetoothMatchNotObserved: "未在当前画面确认指针移动。请保持 iPhone 解锁、开启辅助触控，并在画面静止时重试。",
@@ -95,7 +96,7 @@ struct StringsWorkbench: LocalizedTable {
         guide:
             "Connect via USB, trust this Mac and allow camera access for capture. iOS 17.3+ defaults to USB Touch; older systems default to Bluetooth, which needs pairing and AssistiveTouch.",
         inputBackend: "Input backend", experimental: "USB Touch · Experimental",
-        recalibrate: "Recheck pointer", recalibrating: "Checking…",
+        recalibrate: "Recheck pointer", recalibrating: "Checking pointer…", verifyingCalibrationIdentity: "Verifying USB identity…",
         bluetoothMatchRetry: "Retry Bluetooth match", bluetoothMatching: "Matching Bluetooth…",
         bluetoothMatchFailed: "Bluetooth match failed",
         bluetoothMatchAmbiguous: "Could not identify one Bluetooth connection for this iPhone. Check the connection and try again.",

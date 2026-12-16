@@ -1,23 +1,141 @@
 import Foundation
 
 enum PointerCalibrationMode {
-    case automatic, verifyOnly, recalibrate
+    case automatic, verifyOnly, recalibrate, rediscoveredRelative
 
-    var reusesExisting: Bool { self == .automatic }
+    // After explicit rediscovery, an existing curve is a candidate for landing
+    // verification, not an admission shortcut. Do not repeat the absolute probe.
+    var reusesExisting: Bool { self == .automatic || self == .rediscoveredRelative }
+    func verifyExistingCurve(_ curve: RelativePointerCalibration?, size: CGSize) -> Bool {
+        if self == .rediscoveredRelative { return curve?.matches(size) == true }
+        return reusesExisting
+    }
     var savesProfile: Bool { self != .verifyOnly }
-    var allowsAutomaticRetry: Bool { self != .recalibrate }
+    var allowsAutomaticRetry: Bool { self != .recalibrate && self != .rediscoveredRelative }
+    // verifyOnly measures the relative route without switching the active mode.
+    func probesAbsolute(relativeMatched: Bool) -> Bool {
+        self == .recalibrate || (self == .automatic && !relativeMatched)
+    }
+
+    /// Resolve cache hits before reserving a job or moving the pointer.
+    func cachedAdmission(input: DeviceInput, size: CGSize, provenAbsoluteSize: CGSize?) -> PointerCalibrationAdmission? {
+        guard self == .automatic, !input.needsCalibration else { return nil }
+        let admission: PointerCalibrationAdmission
+        if let curve = input.calibration {
+            guard curve.matches(size) else { return nil }
+            admission = .reused
+        } else {
+            guard provenAbsoluteSize == size else { return nil }
+            admission = .alreadyAbsolute
+        }
+        guard input.hasPointerSubscription else {
+            return .rejected(StringsAPI.current.calibrationRequiresPointerSubscription)
+        }
+        return admission
+    }
+
+    /// Matching already tested the transport. Only manual rechecks should
+    /// repeat an absolute probe after relative motion identified the phone.
+    func measure<Profile>(
+        relativeMatched: Bool = false, verifyAbsolute: () throws -> Bool,
+        measureRelative: () throws -> Profile
+    ) throws -> PointerCalibrationMeasurement<Profile> {
+        if probesAbsolute(relativeMatched: relativeMatched), try verifyAbsolute() { return .absolute }
+        return .measuredRelative(try measureRelative())
+    }
+}
+
+enum PointerCalibrationMeasurement<Profile> {
+    case absolute
+    case measuredRelative(Profile)
 }
 
 enum PointerRecalibrationResult {
     case absolute, relative
+}
 
-    /// Lack of an absolute report or proof can fall back to relative. An
-    /// interrupted/failed observation must propagate instead of moving again.
-    static func choose<Profile>(
-        verifyAbsolute: () throws -> Bool, measureRelative: () throws -> Profile
-    ) throws -> (mode: Self, profile: Profile?) {
-        if try verifyAbsolute() { return (.absolute, nil) }
-        return (.relative, try measureRelative())
+/// Publishing a verified profile can replace the screen wrapper without
+/// changing the capture selected by the user. Snapshot the run at button press.
+struct PointerRecalibrationTarget: Equatable {
+    let screenID: String
+    let source: UUID
+    let run: UInt64
+    let association: UUID
+    let expectedSize: CGSize?
+}
+
+extension ScreenCaptureSession {
+    var recalibrationTarget: PointerRecalibrationTarget {
+        .init(screenID: id, source: sourceInstanceID, run: captureRun,
+            association: associationIdentity, expectedSize: expectedSize)
+    }
+}
+
+enum PointerRecalibrationPhase {
+    case verifyingIdentity, matchingBluetooth, checkingPointer
+
+    func message(_ strings: StringsWorkbench) -> String {
+        switch self {
+        case .verifyingIdentity: strings.verifyingCalibrationIdentity
+        case .matchingBluetooth: strings.bluetoothMatching
+        case .checkingPointer: strings.recalibrating
+        }
+    }
+}
+
+enum PointerCalibrationAdmission {
+    case started, alreadyAbsolute, reused, rejected(String)
+
+    func response(screenID: String) -> [String: String] {
+        switch self {
+        case .started: ["screen": screenID, "state": "started"]
+        case .alreadyAbsolute: ["screen": screenID, "state": "already_absolute"]
+        case .reused: ["screen": screenID, "state": "reused"]
+        case .rejected(let reason): ["screen": screenID, "state": "not_started", "reason": reason]
+        }
+    }
+}
+
+/// Admission errors are separate from measurement results and belong only
+/// to the capture, route and Bluetooth session that produced them.
+struct PointerCalibrationStartFailures {
+    struct Context: Equatable {
+        let screenID: String
+        let source: UUID
+        let run: UInt64
+        let route: UUID
+        let host: UUID?
+        let session: UUID?
+
+        func withSession(host: UUID?, session: UUID?) -> Self {
+            .init(screenID: screenID, source: source, run: run, route: route,
+                host: session == nil ? nil : host, session: session)
+        }
+    }
+
+    private var failures: [String: (context: Context, reason: String)] = [:]
+
+    mutating func record(_ outcome: PointerCalibrationAdmission, for context: Context, measuring: Bool = false) {
+        switch outcome {
+        case .rejected(let reason):
+            guard !measuring else { return }
+            failures[context.screenID] = (context, reason)
+        case .started, .alreadyAbsolute, .reused:
+            if failures[context.screenID]?.context == context { clear(screenID: context.screenID) }
+        }
+    }
+
+    func reason(for context: Context) -> String? {
+        guard let failure = failures[context.screenID], failure.context == context else { return nil }
+        return failure.reason
+    }
+
+    mutating func clear(screenID: String) {
+        failures[screenID] = nil
+    }
+
+    mutating func retain(_ contexts: [String: Context]) {
+        failures = failures.filter { contexts[$0.key] == $0.value.context }
     }
 }
 
@@ -30,12 +148,13 @@ struct PointerCalibrationJobs {
         let session: UUID
     }
 
-    struct AbsoluteProof: Equatable {
+    struct MotionBinding: Equatable {
         let identity: Identity
         let capture: UUID
         let routeGeneration: UUID
         let size: CGSize
     }
+    typealias AbsoluteProof = MotionBinding
 
     private struct Job {
         let identity: Identity
@@ -56,13 +175,43 @@ struct PointerCalibrationJobs {
     private var attempted: Set<Identity> = []
     private var verified: Set<Identity> = []
     private var absoluteProofs: [String: AbsoluteProof] = [:]
+    private var relativeMatches: [String: MotionBinding] = [:]
 
     func usesAbsolute(_ proof: AbsoluteProof) -> Bool {
         absoluteProofs[proof.identity.screenID] == proof
     }
 
+    /// A backend switch can retire the input without replacing the BLE session.
+    /// The caller must also check live ownership and the persisted OS/mode.
+    func absoluteBeforeRouteChange(_ binding: MotionBinding) -> Bool {
+        guard let last = absoluteProofs[binding.identity.screenID] else { return false }
+        return last.identity == binding.identity && last.capture == binding.capture
+            && last.size == binding.size && last.routeGeneration != binding.routeGeneration
+    }
+
     mutating func recordAbsolute(_ proof: AbsoluteProof) {
+        relativeMatches[proof.identity.screenID] = nil
         absoluteProofs[proof.identity.screenID] = proof
+    }
+
+    func matchedRelative(_ binding: MotionBinding) -> Bool {
+        relativeMatches[binding.identity.screenID] == binding
+    }
+
+    mutating func recordRelative(_ binding: MotionBinding) {
+        let id = binding.identity
+        // A completed absolute check must not consume the first relative
+        // measurement for the same connection. Never reset an active worker
+        // or replenish retries on repeated relative matches.
+        if absoluteProofs[id.screenID]?.identity == id,
+            let previous = jobs[id.screenID], previous.identity == id, !previous.running,
+            previous.failure == nil, !previous.rejectedExisting
+        {
+            jobs[id.screenID] = nil
+            attempted.remove(id)
+        }
+        clearAbsolute(screenID: id.screenID)
+        relativeMatches[id.screenID] = binding
     }
 
     mutating func clearAbsolute(screenID: String) {
@@ -87,7 +236,8 @@ struct PointerCalibrationJobs {
         attempted.insert(identity)
         let rejected = hasRejectedCalibration(identity)
         jobs[identity.screenID] = Job(
-            identity: identity, allowsAutomaticRetry: mode.allowsAutomaticRetry, rejectedExisting: rejected,
+            identity: identity, allowsAutomaticRetry: mode.allowsAutomaticRetry,
+            rejectedExisting: rejected,
             attempts: !retry && sameSession ? (previous?.attempts ?? 0) + 1 : 1)
         return true
     }
@@ -136,6 +286,7 @@ struct PointerCalibrationJobs {
         // Explicit profile reload must not inherit proof for different file contents.
         jobs[screenID] = nil
         absoluteProofs[screenID] = nil
+        relativeMatches[screenID] = nil
         attempted = attempted.filter { $0.screenID != screenID }
         verified = verified.filter { $0.screenID != screenID }
     }
@@ -151,8 +302,8 @@ struct PointerCalibrationJobs {
         return !job.running && job.failure != nil && job.allowsAutomaticRetry
     }
 
-    func status(screenID: String) -> [String: Any]? {
-        guard let job = jobs[screenID] else { return nil }
+    func status(screenID: String, identity: Identity? = nil) -> [String: Any]? {
+        guard let job = jobs[screenID], identity == nil || job.identity == identity else { return nil }
         var result: [String: Any] = [
             "state": job.running ? "measuring" : (job.failure == nil ? "complete" : "unavailable"),
             "measuredCounts": job.measuredCounts,

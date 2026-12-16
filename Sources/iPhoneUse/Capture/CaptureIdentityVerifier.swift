@@ -15,8 +15,12 @@ enum ScreenCaptureIdentityState: String {
         switch self {
         case .unavailable:
             return zh ? "画面校验服务不可用，已暂停操控" : "Display verification service unavailable. Control paused."
-        case .failed, .partiallyVerified:
-            return zh ? "未能确认此设备的画面，已暂停操控" : "This display could not be verified. Control paused."
+        case .failed:
+            return zh ? "无法确认画面身份，操控已暂停。查看日志后重试。"
+                : "Display identity failed. Check logs and retry."
+        case .partiallyVerified:
+            return zh ? "部分设备画面未确认；其他设备仍可使用。"
+                : "Some displays unverified; others remain usable."
         default:
             return zh ? "正在确认设备画面…" : "Verifying device display…"
         }

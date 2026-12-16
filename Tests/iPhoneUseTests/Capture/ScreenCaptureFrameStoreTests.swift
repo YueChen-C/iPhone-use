@@ -13,6 +13,18 @@ final class ScreenCaptureFrameStoreTests: XCTestCase {
         return try XCTUnwrap(value)
     }
 
+    func testProbeFreshnessRejectsRepeatedOldAndFutureFrames() {
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 4, after: 4, receivedAt: 10, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 3, after: 4, receivedAt: 10, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 5, after: 4, receivedAt: 8, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 5, after: 4, receivedAt: 11, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(
+            sequence: 5, after: 4, receivedAt: 10, now: 10, afterReceivedAt: 10))
+        XCTAssertTrue(CaptureFrameFreshness.isUsable(
+            sequence: 5, after: 4, receivedAt: 10.1, now: 10.2, afterReceivedAt: 10))
+        XCTAssertTrue(CaptureFrameFreshness.isUsable(sequence: 5, after: 4, receivedAt: 9.5, now: 10))
+    }
+
     func testExpectedPhysicalDimensionsRejectCrossRoutedFramesBeforeEncoding() throws {
         let store = ScreenCaptureFrameStore()
         store.publish(try buffer(width: 8, height: 6), receivedAt: 1)

@@ -184,6 +184,9 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     private var textBusyIDs: Set<String> = []
     private struct PointerCheck {
         let token = UUID()
+        let target: PointerRecalibrationTarget
+        let route: UUID
+        var phase: PointerRecalibrationPhase?
         var result: Result<PointerRecalibrationResult, Error>?
     }
     private var pointerChecks: [String: PointerCheck] = [:]
@@ -420,9 +423,10 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             }
         }
         let currentDevices = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
-        pointerChecks = pointerChecks.filter { id, _ in
+        pointerChecks = pointerChecks.filter { id, check in
             guard let current = currentDevices[id], let previous = liveDevices[id] else { return false }
-            return current.screen === previous.screen && USBInputController.shared.selected(id) == .ble
+            return current.screen.recalibrationTarget == check.target
+                && USBInputController.shared.permitsBLE(id, generation: check.route)
                 && (previous.host == current.host || (previous.host == nil && current.host != nil))
         }
         liveDevices = currentDevices
@@ -707,7 +711,9 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         recalibrationStatus.textColor = WorkbenchTheme.muted
         recalibrationStatus.toolTip = nil
         if running {
-            recalibrationStatus.stringValue = device?.host == nil ? t.bluetoothMatching : t.recalibrating
+            let phase = check?.result == nil ? check?.phase : nil
+            recalibrationStatus.stringValue = phase?.message(t)
+                ?? (device?.host == nil ? t.bluetoothMatching : t.recalibrating)
         } else {
             switch check?.result {
             case .success(.absolute):
@@ -730,10 +736,17 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             state.selected?.offersPointerRecalibration == true,
             !DeviceRegistry.shared.isAutomaticallyCalibrating(screenID: id)
         else { return }
-        let check = PointerCheck()
+        let check = PointerCheck(target: device.screen.recalibrationTarget, route: USBInputController.shared.generation(id))
         pointerChecks[id] = check
         render()
-        DeviceRegistry.shared.recalibrate(device) { [weak self] result in
+        DeviceRegistry.shared.recalibrate(device, onPhaseChange: { [weak self] phase in
+            DispatchQueue.main.async {
+                guard let self, !self.isStopped, self.pointerChecks[id]?.token == check.token,
+                    self.pointerChecks[id]?.result == nil else { return }
+                self.pointerChecks[id]?.phase = phase
+                self.render()
+            }
+        }) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, !self.isStopped, self.pointerChecks[id]?.token == check.token else { return }
                 self.pointerChecks[id]?.result = result

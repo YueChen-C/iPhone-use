@@ -9,6 +9,7 @@ final class DeviceInput {
     private var retired = false
     private var lastActivityUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var calibrationRejected: Bool
+    private var awaitingCurveVerification = false
     var isRetired: Bool { lifecycleLock.withLock { retired } }
     var lastInputUptime: TimeInterval { lifecycleLock.withLock { lastActivityUptime } }
     var hasRejectedCalibration: Bool { lifecycleLock.withLock { calibrationRejected } }
@@ -22,6 +23,17 @@ final class DeviceInput {
 
     func rejectCalibration() {
         lifecycleLock.withLock { calibrationRejected = true }
+    }
+
+    /// Explicit rediscovery only proved relative motion, not the accuracy of
+    /// the saved curve. A successful commit replaces this input. If interrupted,
+    /// require an explicit retry rather than reopening this input for clicks.
+    func requireCurveVerification() {
+        lifecycleLock.withLock { awaitingCurveVerification = calibration != nil }
+    }
+
+    private var curveUnavailable: Bool {
+        lifecycleLock.withLock { calibrationRejected || awaitingCurveVerification }
     }
 
     var isCurrentSession: Bool {
@@ -38,11 +50,16 @@ final class DeviceInput {
     }
 
     var isPointerReady: Bool {
-        coordinateMappingAvailable && pointerReports.allSatisfy { reportReadiness($0, host, session) }
+        coordinateMappingAvailable && hasPointerSubscription
+    }
+
+    var hasPointerSubscription: Bool {
+        pointerReports.allSatisfy { reportReadiness($0, host, session) }
     }
 
     var needsCalibration: Bool {
-        if hasRejectedCalibration { return true }
+        if requiresSystemVerification { return true }
+        if curveUnavailable { return true }
         if calibrationRequired && calibration == nil { return true }
         if let calibration, let size = screenSize?() { return !calibration.matches(size) }
         return false
@@ -58,6 +75,7 @@ final class DeviceInput {
     private let queue: DispatchQueue
     private let hid = HIDPeripheral.shared
     private let reportReadiness: (ReportID, UUID, UUID?) -> Bool
+    private let inputDrainBoundaryWaiter: (UUID, UUID?, TimeInterval) -> TimeInterval?
     private let inputIsAllowed: () -> Bool
     private let calibrationIsVerified: () -> Bool
     private var buttons: UInt8 = 0
@@ -80,6 +98,8 @@ final class DeviceInput {
     /// soon as normal input supersedes them, including between probe attempts.
     var inputActivitySequence: UInt64 { backgroundSequence.current }
     private let calibrationRequired: Bool
+    private let requiresSystemVerification: Bool
+    let physicalIdentityUnresolved: Bool
     private let calibrationFilePresent: Bool
     private let screenSize: (() -> CGSize?)?
 
@@ -99,7 +119,9 @@ final class DeviceInput {
             "filePresent": calibrationFilePresent,
             "loaded": calibration != nil,
             "responseRejected": hasRejectedCalibration,
-            "sessionVerified": calibration == nil || calibrationIsVerified(),
+            "awaitingCurveVerification": lifecycleLock.withLock { awaitingCurveVerification },
+            "requiresSystemVerification": requiresSystemVerification,
+            "sessionVerified": calibration == nil ? !needsCalibration : !curveUnavailable && calibrationIsVerified(),
             "mode": mode,
         ]
         if let currentSize {
@@ -124,12 +146,13 @@ final class DeviceInput {
             "sessionCurrent": isCurrentSession,
             "relativePointerOrientation": pointerOrientation.rawValue,
             "coordinateMappingAvailable": coordinateMappingAvailable,
+            "physicalIdentityUnresolved": physicalIdentityUnresolved,
             "calibration": calibrationInfo,
         ]
     }
 
     private var coordinateMappingAvailable: Bool {
-        if isRetired || hasRejectedCalibration || !inputIsAllowed() { return false }
+        if isRetired || requiresSystemVerification || curveUnavailable || !inputIsAllowed() { return false }
         if calibrationRequired && calibration == nil { return false }
         if let calibration, let screenSize {
             guard let size = screenSize(), calibration.matches(size) else { return false }
@@ -142,6 +165,8 @@ final class DeviceInput {
         session: UUID?,
         calibration: RelativePointerCalibration? = nil,
         calibrationRequired: Bool = false,
+        requiresSystemVerification: Bool = false,
+        physicalIdentityUnresolved: Bool = false,
         calibrationFilePresent: Bool? = nil,
         calibrationRejected: Bool = false,
         calibrationIsVerified: @escaping () -> Bool = { true },
@@ -150,12 +175,16 @@ final class DeviceInput {
         inputIsAllowed: @escaping () -> Bool = { true },
         sleep: @escaping (TimeInterval) -> Void = Thread.sleep(forTimeInterval:),
         reportSender: ((ReportID, [UInt8]) -> Void)? = nil,
-        reportReadiness: ((ReportID, UUID, UUID?) -> Bool)? = nil
+        reportReadiness: ((ReportID, UUID, UUID?) -> Bool)? = nil,
+        inputDrainWaiter: ((UUID, UUID?, TimeInterval) -> Bool)? = nil,
+        inputDrainBoundaryWaiter: ((UUID, UUID?, TimeInterval) -> TimeInterval?)? = nil
     ) {
         self.host = host
         self.session = session
         self.calibration = calibration
-        self.calibrationRequired = calibrationRequired
+        self.calibrationRequired = calibrationRequired || physicalIdentityUnresolved
+        self.requiresSystemVerification = requiresSystemVerification
+        self.physicalIdentityUnresolved = physicalIdentityUnresolved
         self.calibrationFilePresent = calibrationFilePresent ?? calibrationRequired
         self.calibrationRejected = calibrationRejected
         self.screenSize = screenSize
@@ -167,6 +196,18 @@ final class DeviceInput {
             reportReadiness ?? {
                 HIDPeripheral.shared.isReady(report: $0, host: $1, session: $2)
             }
+        if let inputDrainBoundaryWaiter {
+            self.inputDrainBoundaryWaiter = inputDrainBoundaryWaiter
+        } else if let inputDrainWaiter {
+            self.inputDrainBoundaryWaiter = { host, session, timeout in
+                inputDrainWaiter(host, session, timeout)
+                    ? ProcessInfo.processInfo.systemUptime : nil
+            }
+        } else {
+            self.inputDrainBoundaryWaiter = {
+                HIDPeripheral.shared.waitForInputDrainBoundary(host: $0, session: $1, timeout: $2)
+            }
+        }
         self.reportSender = { id, bytes, release in
             if let reportSender {
                 reportSender(id, bytes)
@@ -456,7 +497,8 @@ extension DeviceInput {
     /// reach the two matching targets. Capture an entire rectangle on one input
     /// queue, and never press a button or use a speculative calibration.
     func relativePairingProbe(
-        preparePosition: Bool = true, isReady: () -> Bool, capture: () -> [[UInt8]?]
+        preparePosition: Bool = true, isReady: () -> Bool, capture: () -> [[UInt8]?],
+        captureAfter: ((TimeInterval) -> [[UInt8]?])? = nil
     ) throws -> [[[UInt8]]] {
         let sequence = backgroundSequence.current
         return try queue.sync {
@@ -493,10 +535,15 @@ extension DeviceInput {
             for (dx, dy) in [(0, 0), (8, 0), (0, 8), (-8, 0), (0, -8)] {
                 try move(dx, dy, times: dx == 0 && dy == 0 ? 0 : 4)
                 pause(0.6)
+                guard let boundary = try waitForPairingReports() else {
+                    throw InputError.pairingProbeBackpressure
+                }
                 guard isReady(), backgroundSequence.isCurrent(sequence) else {
                     throw InputError.pairingProbeUnavailable
                 }
-                let images = capture()
+                let images: [[UInt8]?]
+                if let captureAfter { images = captureAfter(boundary) }
+                else { images = capture() }
                 guard !images.isEmpty, images.allSatisfy({ $0 != nil }) else {
                     throw InputError.pairingProbeUnavailable
                 }
@@ -544,6 +591,7 @@ extension DeviceInput {
         reuseExisting: Bool = false,
         isReady: @escaping () -> Bool,
         capture: @escaping () -> [UInt8]?,
+        captureAfter: ((TimeInterval) -> [UInt8]?)? = nil,
         onMismatch: @escaping () -> Void = {},
         progress: @escaping (Int) -> Void = { _ in }
     ) throws -> AutomaticPointerCalibration.Resolution {
@@ -578,7 +626,13 @@ extension DeviceInput {
                 capture: {
                     self.pause(0.4)
                     try requireCurrent()
-                    guard let pixels = capture() else { throw InputError.pairingProbeUnavailable }
+                    guard let boundary = try self.waitForPairingReports() else {
+                        throw InputError.pairingProbeBackpressure
+                    }
+                    let pixels: [UInt8]?
+                    if let captureAfter { pixels = captureAfter(boundary) }
+                    else { pixels = capture() }
+                    guard let pixels else { throw InputError.pairingProbeUnavailable }
                     return PointerMotionObservation.Frame(
                         width: Int(size.width), height: Int(size.height), pixels: pixels)
                 }, progress: progress)
@@ -615,7 +669,8 @@ extension DeviceInput {
     /// Verify the native absolute pointer route before measuring a relative
     /// curve. The caller remains responsible for checking the exact screen.
     func verifyAbsolutePointer(
-        activity: UInt64, isReady: () -> Bool, capture: () -> [UInt8]?
+        activity: UInt64, isReady: () -> Bool, capture: () -> [UInt8]?,
+        captureAfter: ((TimeInterval) -> [UInt8]?)? = nil
     ) throws -> Bool {
         func run(_ targets: [PointerScreenMatcher.ProbeTarget]) throws -> [[UInt8]] {
             let observation = try pairingProbe(
@@ -624,7 +679,8 @@ extension DeviceInput {
                 secondPoint: CGPoint(x: targets[1].x, y: targets[1].y),
                 returnToStart: true,
                 thirdPoint: CGPoint(x: targets[2].x, y: targets[2].y),
-                isReady: { self.inputActivitySequence == activity && isReady() }, capture: capture)
+                isReady: { self.inputActivitySequence == activity && isReady() },
+                capture: capture, captureAfter: captureAfter)
             guard let intermediate = observation.intermediate, let returned = observation.returned else {
                 throw InputError.pairingProbeUnavailable
             }
@@ -649,7 +705,8 @@ extension DeviceInput {
         thirdPoint: CGPoint? = nil,
         wait: TimeInterval = 0.6,
         isReady: () -> Bool,
-        capture: () -> [UInt8]?
+        capture: () -> [UInt8]?,
+        captureAfter: ((TimeInterval) -> [UInt8]?)? = nil
     ) throws -> (before: [UInt8], after: [UInt8], intermediate: [UInt8]?, returned: [UInt8]?) {
         let sequence = motionSequence.current
         let activity = backgroundSequence.current
@@ -680,19 +737,40 @@ extension DeviceInput {
             if let thirdPoint, calibration == nil {
                 moveForPairingProbe(thirdPoint, calibration: nil, sequence: sequence, isReady: probeIsReady)
                 pause(wait)
+                guard try waitForPairingReports() != nil else {
+                    throw InputError.pairingProbeBackpressure
+                }
                 guard probeIsReady(), motionSequence.isCurrent(sequence) else {
                     throw InputError.pairingProbeUnavailable
                 }
             }
             moveForPairingProbe(firstPoint, calibration: calibration, sequence: sequence, isReady: probeIsReady)
             pause(wait)
-            guard probeIsReady(), motionSequence.isCurrent(sequence), let before = capture() else {
+            guard let beforeBoundary = try waitForPairingReports() else {
+                throw InputError.pairingProbeBackpressure
+            }
+            guard probeIsReady(), motionSequence.isCurrent(sequence) else {
+                throw InputError.pairingProbeUnavailable
+            }
+            let beforePixels: [UInt8]?
+            if let captureAfter { beforePixels = captureAfter(beforeBoundary) }
+            else { beforePixels = capture() }
+            guard probeIsReady(), motionSequence.isCurrent(sequence), let before = beforePixels else {
                 throw InputError.pairingProbeUnavailable
             }
             guard probeIsReady(), motionSequence.isCurrent(sequence) else { throw InputError.pairingProbeUnavailable }
             moveForPairingProbe(secondPoint, calibration: calibration, sequence: sequence, isReady: probeIsReady)
             pause(wait)
-            guard probeIsReady(), motionSequence.isCurrent(sequence), let after = capture() else {
+            guard let afterBoundary = try waitForPairingReports() else {
+                throw InputError.pairingProbeBackpressure
+            }
+            guard probeIsReady(), motionSequence.isCurrent(sequence) else {
+                throw InputError.pairingProbeUnavailable
+            }
+            let afterPixels: [UInt8]?
+            if let captureAfter { afterPixels = captureAfter(afterBoundary) }
+            else { afterPixels = capture() }
+            guard probeIsReady(), motionSequence.isCurrent(sequence), let after = afterPixels else {
                 throw InputError.pairingProbeUnavailable
             }
             var intermediate: [UInt8]?
@@ -702,7 +780,16 @@ extension DeviceInput {
                 }
                 moveForPairingProbe(thirdPoint, calibration: calibration, sequence: sequence, isReady: probeIsReady)
                 pause(wait)
-                guard probeIsReady(), motionSequence.isCurrent(sequence), let pixels = capture() else {
+                guard let boundary = try waitForPairingReports() else {
+                    throw InputError.pairingProbeBackpressure
+                }
+                guard probeIsReady(), motionSequence.isCurrent(sequence) else {
+                    throw InputError.pairingProbeUnavailable
+                }
+                let captured: [UInt8]?
+                if let captureAfter { captured = captureAfter(boundary) }
+                else { captured = capture() }
+                guard probeIsReady(), motionSequence.isCurrent(sequence), let pixels = captured else {
                     throw InputError.pairingProbeUnavailable
                 }
                 intermediate = pixels
@@ -714,13 +801,26 @@ extension DeviceInput {
                 }
                 moveForPairingProbe(firstPoint, calibration: calibration, sequence: sequence, isReady: probeIsReady)
                 pause(wait)
-                guard probeIsReady(), motionSequence.isCurrent(sequence), let pixels = capture() else {
+                guard let boundary = try waitForPairingReports() else {
+                    throw InputError.pairingProbeBackpressure
+                }
+                guard probeIsReady(), motionSequence.isCurrent(sequence) else {
+                    throw InputError.pairingProbeUnavailable
+                }
+                let captured: [UInt8]?
+                if let captureAfter { captured = captureAfter(boundary) }
+                else { captured = capture() }
+                guard probeIsReady(), motionSequence.isCurrent(sequence), let pixels = captured else {
                     throw InputError.pairingProbeUnavailable
                 }
                 returned = pixels
             }
             return (before, after, intermediate, returned)
         }
+    }
+
+    private func waitForPairingReports() throws -> TimeInterval? {
+        inputDrainBoundaryWaiter(host, session, 0.75)
     }
 
     private func moveForPairingProbe(
@@ -1107,7 +1207,7 @@ extension DeviceInput {
     fileprivate func requireCoordinateMapping() throws {
         guard coordinateMappingAvailable else {
             clearPointerEstimate()
-            throw InputError.calibrationMismatch
+            throw physicalIdentityUnresolved ? InputError.physicalIdentityUnresolved : InputError.calibrationMismatch
         }
     }
 
@@ -1132,10 +1232,12 @@ extension DeviceInput {
         case muteKeyRequiresMuteCommand
         case pointerBusy
         case calibrationMismatch
+        case physicalIdentityUnresolved
         case invalidSwipe(String)
         case invalidHoldDuration
         case invalidScrollTicks
         case pairingProbeUnavailable
+        case pairingProbeBackpressure
 
         var description: String {
             let table = StringsAPI.current
@@ -1146,10 +1248,12 @@ extension DeviceInput {
                 "mute is excluded from key; use mute or unmute so ringer state is verified over USB"
             case .pointerBusy: table.pointerBusy
             case .calibrationMismatch: table.calibrationMismatch
+            case .physicalIdentityUnresolved: table.physicalIdentityUnresolved
             case .invalidSwipe(let reason): table.invalidSwipePrefix(reason)
             case .invalidHoldDuration: "hold duration must be within 100...10000 ms (0.1...10.0 seconds)"
             case .invalidScrollTicks: "scroll ticks must be within 1...1000"
             case .pairingProbeUnavailable: table.pairingProbeUnavailable
+            case .pairingProbeBackpressure: table.pairingProbeBackpressure
             }
         }
     }

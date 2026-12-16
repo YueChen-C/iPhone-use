@@ -37,7 +37,8 @@ final class USBPhysicalIdentity {
     private let store: USBPhysicalIdentityStore
     private let now: () -> Date
     private let cacheLifetime: TimeInterval
-    private let queue = DispatchQueue(label: "iphone-use.usb-physical-identity")
+    private let presentationFailureCooldown: TimeInterval
+    private let queue: DispatchQueue
     private let lock = NSLock()
     private var cached: (devices: [String], at: Date)?
     private var attachmentGeneration = UUID()
@@ -52,12 +53,16 @@ final class USBPhysicalIdentity {
         loadAttachedUDIDs: @escaping () throws -> [String] = USBPhysicalIdentity.systemAttachedUDIDs,
         store: USBPhysicalIdentityStore = USBPhysicalIdentityFileStore(),
         now: @escaping () -> Date = Date.init,
-        cacheLifetime: TimeInterval = 2
+        cacheLifetime: TimeInterval = 2,
+        presentationFailureCooldown: TimeInterval = 10,
+        queue: DispatchQueue = DispatchQueue(label: "iphone-use.usb-physical-identity")
     ) {
         self.loadAttachedUDIDs = loadAttachedUDIDs
         self.store = store
         self.now = now
         self.cacheLifetime = cacheLifetime
+        self.presentationFailureCooldown = presentationFailureCooldown
+        self.queue = queue
         bindings = store.load()
     }
 
@@ -95,7 +100,9 @@ final class USBPhysicalIdentity {
             if let cached, now.timeIntervalSince(cached.at) < cacheLifetime {
                 return cached.devices.contains(bound) ? bound : nil
             }
-            if let failedAt = presentationFailureAt, now.timeIntervalSince(failedAt) < cacheLifetime { return nil }
+            if let failedAt = presentationFailureAt,
+                now.timeIntervalSince(failedAt) < presentationFailureCooldown
+            { return nil }
             guard !presentationRefreshPending else { return nil }
             presentationRefreshPending = true
             queue.async { [self] in

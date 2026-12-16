@@ -48,6 +48,33 @@ struct CaptureAssociationIdentity {
     }
 }
 
+/// A physical calibration identity belongs to the confirmed capture session.
+/// For opaque capture IDs, the proof applies only to the source run that was checked.
+struct CaptureCalibrationIdentity: Equatable {
+    private let udid: String
+    private let verifiedSource: UUID?
+    private let verifiedRun: UInt64
+
+    init?(captureID: String, verifiedUDID: String?, source: UUID, run: UInt64) {
+        if let direct = NativeDDIInspection.canonicalUDID(captureID) {
+            udid = direct
+            verifiedSource = nil
+            verifiedRun = 0
+        } else if let verifiedUDID, let canonical = NativeDDIInspection.canonicalUDID(verifiedUDID) {
+            udid = canonical
+            verifiedSource = source
+            verifiedRun = run
+        } else {
+            return nil
+        }
+    }
+
+    func resolved(source: UUID, run: UInt64) -> String? {
+        if let verifiedSource, verifiedSource != source || verifiedRun != run { return nil }
+        return udid
+    }
+}
+
 /// Keep surviving preview mappings during topology verification, including
 /// mappings that differ from AVFoundation's nominal device IDs.
 enum CaptureScreenMapping {
@@ -62,6 +89,51 @@ enum CaptureScreenMapping {
         let entryID: UInt64
         let sourceInstance: UUID
         let run: UInt64
+    }
+
+    /// A source pin is only a single-device admission proof when the exact
+    /// pinned USB entry is still the sole attached iOS device. It does not
+    /// establish a route in a multi-device topology.
+    static func currentSingleDevicePin(
+        sourcePin: USBValeriaConfigurator.PinnedUSBDevice?,
+        topology: USBValeriaConfigurator.IOSUSBTopologyObservation?
+    ) -> USBValeriaConfigurator.PinnedUSBDevice? {
+        guard let sourcePin, sourcePin.registryEntryID != 0,
+            case .observed(let attached) = topology,
+            attached.attachedEntryIDs.count == 1,
+            let current = attached.singleDevice,
+            attached.attachedEntryIDs.contains(current.registryEntryID),
+            current.registryEntryID == sourcePin.registryEntryID,
+            USBValeriaConfigurator.normalizedSerial(current.serial)
+                == USBValeriaConfigurator.normalizedSerial(sourcePin.serial)
+        else { return nil }
+        return current
+    }
+
+    static func needsKnownSingleDeviceProfileCheck(
+        sourceID: String, sourceCount: Int, hasFrame: Bool, profileUDID: String?, knownUDID: @autoclosure () -> String?
+    ) -> Bool {
+        sourceCount == 1 && hasFrame && profileUDID == nil
+            && USBValeriaConfigurator.isOpaqueCaptureUUID(sourceID) && knownUDID() != nil
+    }
+
+    /// Opaque capture UUIDs can be compared against an exact USB screenshot
+    /// only while one source and one physical phone are in the same verification
+    /// snapshot. This is a candidate, never a direct route or admission proof.
+    static func opaqueSingleDeviceCandidate(
+        sourceID: String, sourceCount: Int, sourceConnected: Bool, hasFrame: Bool,
+        knownUDID: String?, topology: USBValeriaConfigurator.IOSUSBTopologyObservation?
+    ) -> String? {
+        guard sourceCount == 1, sourceConnected, hasFrame,
+            USBValeriaConfigurator.isOpaqueCaptureUUID(sourceID), knownUDID == nil,
+            case .observed(let attached) = topology,
+            attached.attachedEntryIDs.count == 1,
+            let pin = attached.singleDevice,
+            attached.attachedEntryIDs.contains(pin.registryEntryID),
+            let serial = pin.serial,
+            let udid = NativeDDIInspection.canonicalUDID(serial)
+        else { return nil }
+        return udid
     }
 
     static func usbEntries(

@@ -26,6 +26,7 @@ enum NativeDDIInspection {
     struct ProductVersionReport: Encodable {
         let physicalID: String
         let productVersion: String
+        let productBuild: String?
         let inputSent = false
         let deviceMutation = false
     }
@@ -96,8 +97,10 @@ enum NativeDDIInspection {
     }
 
     static func productVersion(physicalID: String) throws -> ProductVersionReport {
-        try withTrustedUSBDevice(physicalID: physicalID, read: { value in try value("ProductVersion") }) {
-            _, _, udid, version in ProductVersionReport(physicalID: udid, productVersion: version)
+        try withTrustedUSBDevice(physicalID: physicalID, read: { value in
+            (try value("ProductVersion"), try? value("BuildVersion"))
+        }) { _, _, udid, metadata in
+            ProductVersionReport(physicalID: udid, productVersion: metadata.0, productBuild: metadata.1)
         }
     }
 

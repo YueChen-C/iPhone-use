@@ -578,7 +578,7 @@ final class RelativePointerCalibrationTests: XCTestCase {
         try Data("not-json".utf8).write(to: directory.appendingPathComponent(brokenHost.uuidString + ".json"))
         let broken = RelativePointerCalibration.probeInputCalibration(
             host: brokenHost, screenID: "8bdbe135bcd781e8215eb391f48b2848608b292c", directory: directory)
-        XCTAssertEqual(broken.calibration?.screenID, "8bdbe135bcd781e8215eb391f48b2848608b292c")
+        XCTAssertEqual(broken.calibration?.screenID, "8BDBE135BCD781E8215EB391F48B2848608B292C")
         XCTAssertTrue(broken.required)
         let unknown = RelativePointerCalibration.probeInputCalibration(
             host: brokenHost, screenID: "unknown", directory: directory)
@@ -820,4 +820,97 @@ final class RelativePointerCalibrationTests: XCTestCase {
             RelativePointerCalibration.requiresCalibration(
                 host: host, screenID: "00008030-001A690E2EC3802E", directory: directory))
     }
+
+    func testDamagedOrConflictingLegacyTemplatesBlockValidHostHistoryUntilRemoved() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let id = "00008030-001A690E2EC3802E"
+        let original = profile(screenID: id)
+        try save(original, in: directory)
+        let host = UUID()
+        let templates = directory.appendingPathComponent("by-screen", isDirectory: true)
+        try FileManager.default.createDirectory(at: templates, withIntermediateDirectories: true)
+        func legacyURL(_ name: String) -> URL {
+            templates.appendingPathComponent(name.utf8.map { String(format: "%02x", $0) }.joined() + ".json")
+        }
+        let dashed = legacyURL(id.lowercased())
+        let compact = legacyURL(id.replacingOccurrences(of: "-", with: "").lowercased())
+        func load() -> RelativePointerCalibration? {
+            RelativePointerCalibration.loadMatchingScreen(host: host, screenSize: nil, screenID: id, directory: directory)
+        }
+        try JSONEncoder().encode(original).write(to: dashed)
+        let conflict = RelativePointerCalibration(host: original.host, screenWidth: 100, screenHeight: 200,
+            reportInterval: 0.01, distances: [0, 2, 4, 9, 21], screenID: id)
+        try JSONEncoder().encode(conflict).write(to: compact)
+        XCTAssertNil(load(), "Conflicting templates must not expose the host copy")
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(host: host, screenID: id, directory: directory))
+        try FileManager.default.removeItem(at: dashed)
+        try Data("broken".utf8).write(to: compact)
+        XCTAssertNil(load(), "A damaged template is not a missing template")
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(host: host, screenID: id, directory: directory))
+        try FileManager.default.removeItem(at: compact)
+        XCTAssertEqual(load()?.distances, original.distances)
+        XCTAssertEqual(load()?.host, host)
+    }
+
+    func testLegacyLowercaseAndCompactScreenProfilesReuseCanonicalPhysicalIdentity() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let canonical = "00008030-001A690E2EC3802E"
+        let lowercase = canonical.lowercased()
+        let compactLowercase = canonical.replacingOccurrences(of: "-", with: "").lowercased()
+        let owner = UUID()
+        let legacy = RelativePointerCalibration(
+            host: owner, screenWidth: 100, screenHeight: 200, reportInterval: 0.01,
+            distances: [0, 1, 3, 8, 20], screenID: lowercase)
+        func encodedFilename(_ id: String) -> String {
+            id.utf8.map { String(format: "%02x", $0) }.joined() + ".json"
+        }
+        let templateDirectory = directory.appendingPathComponent("by-screen", isDirectory: true)
+        let legacyTemplateURL = templateDirectory.appendingPathComponent(encodedFilename(lowercase))
+        let compactTemplateURL = templateDirectory.appendingPathComponent(encodedFilename(compactLowercase))
+        try FileManager.default.createDirectory(at: templateDirectory, withIntermediateDirectories: true)
+        let legacyData = try JSONEncoder().encode(legacy)
+        try legacyData.write(to: legacyTemplateURL)
+        try legacyData.write(to: compactTemplateURL)
+
+        let host = UUID()
+        let loaded = try XCTUnwrap(RelativePointerCalibration.loadMatchingScreen(
+            host: host, screenSize: nil, screenID: compactLowercase, directory: directory))
+        XCTAssertEqual(loaded.host, host)
+        XCTAssertEqual(loaded.screenID, canonical)
+        XCTAssertEqual(loaded.distances, legacy.distances)
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(
+            host: host, screenID: canonical, directory: directory))
+
+        let snapshot = try RelativePointerCalibration.storageSnapshot(host: host, screenID: canonical, directory: directory)
+        let changedLegacy = RelativePointerCalibration(
+            host: owner, screenWidth: 100, screenHeight: 200, reportInterval: 0.01,
+            distances: [0, 2, 4, 9, 21], screenID: lowercase)
+        try JSONEncoder().encode(changedLegacy).write(to: legacyTemplateURL)
+        XCTAssertNotEqual(snapshot, try RelativePointerCalibration.storageSnapshot(
+            host: host, screenID: canonical, directory: directory))
+        XCTAssertNil(RelativePointerCalibration.loadMatchingScreen(
+            host: host, screenSize: nil, screenID: canonical, directory: directory),
+            "Conflicting dashed/compact legacy templates must not pick a curve arbitrarily")
+
+        let requirementDirectory = directory.appendingPathComponent("requirements", isDirectory: true)
+        try RelativePointerCalibration.markRequired(screenID: lowercase, directory: requirementDirectory)
+        let canonicalMarker = requirementDirectory.appendingPathComponent("required", isDirectory: true)
+            .appendingPathComponent(RelativePointerCalibration.screenFileURL(
+                screenID: canonical, directory: requirementDirectory).lastPathComponent)
+        try FileManager.default.removeItem(at: canonicalMarker)
+        let oldMarkerName = encodedFilename(compactLowercase)
+        let legacyMarker = requirementDirectory.appendingPathComponent("required", isDirectory: true)
+            .appendingPathComponent(oldMarkerName)
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "screenID": compactLowercase])
+            .write(to: legacyMarker)
+        XCTAssertTrue(RelativePointerCalibration.requiresCalibration(
+            host: UUID(), screenID: canonical, directory: requirementDirectory))
+        try RelativePointerCalibration.clearRequirementAfterAbsoluteProof(
+            screenID: canonical.lowercased(), directory: requirementDirectory)
+        XCTAssertFalse(RelativePointerCalibration.requiresCalibration(
+            host: UUID(), screenID: canonical, directory: requirementDirectory))
+    }
+
 }
