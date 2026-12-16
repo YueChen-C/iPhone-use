@@ -1136,6 +1136,10 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 var udid = historicalUDIDs[id]
                 if match.value == id, let candidate = candidates[id],
                     USBPhysicalIdentity.shared.learn(identity: id, udid: candidate) {
+                    // A single-device pin may already have published this same
+                    // profile. The native USB route still needs the new binding
+                    // notification even when rebuildScreens keeps its wrapper.
+                    changed = true
                     udid = candidate
                 }
                 result[id] = CaptureCalibrationIdentity(

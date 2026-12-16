@@ -83,6 +83,89 @@ final class PointerModeCacheTests: XCTestCase {
         XCTAssertEqual(PointerModeCache.decision(record: promoted, system: next, usableCurve: true), .absolute)
     }
 
+    func testAbsoluteSuccessDoesNotVerifyBackupCurveOnNewOS() throws {
+        let host = UUID()
+        for system in systemChanges {
+            try curve(host: host).saveVerified(directory: directory, system: original)
+            try PointerModeCache.save(.absolute, udid: phone, system: system, directory: directory)
+            try PointerModeCache.adoptRelative(udid: phone, system: system, directory: directory)
+            let record = PointerModeCache.load(udid: phone, directory: directory)
+            XCTAssertEqual(PointerModeCache.decision(record: record, system: system, usableCurve: true), .absolute)
+            func fallback() -> DeviceInput {
+                let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
+                    liveAbsoluteSize: nil, returningToBLE: false, inspection: .finished(system), directory: directory)
+                return DeviceInput(host: host, session: UUID(), calibration: profile.calibration,
+                    requiresSystemVerification: profile.requiresSystemVerification, screenSize: { self.size },
+                    sleep: { _ in }, reportSender: { _, _ in }, reportReadiness: { id, _, _ in id == .relativeMouse })
+            }
+            let before = fallback()
+            XCTAssertNotNil(before.calibration, "Retain the old curve for landing checks")
+            XCTAssertFalse(before.isPointerReady)
+            XCTAssertThrowsError(try before.tap(x: 0.5, y: 0.5))
+            XCTAssertNil(PointerCalibrationMode.automatic.cachedAdmission(input: before, size: size, provenAbsoluteSize: nil))
+            try PointerModeCache.save(.relative, udid: phone, system: system, directory: directory)
+            let after = fallback()
+            XCTAssertTrue(after.isPointerReady)
+            XCTAssertEqual(PointerCalibrationMode.automatic.cachedAdmission(input: after, size: size,
+                provenAbsoluteSize: nil)?.response(screenID: phone)["state"], "reused")
+        }
+    }
+
+    func testPendingInspectionBlocksRelativeInputAndAdmissionUntilItFinishes() throws {
+        let host = UUID(), session = UUID()
+        try curve(host: host).saveVerified(directory: directory, system: original)
+        var reports: [ReportID] = []
+        func snapshot(_ inspection: USBInputController.PointerSystem) -> (DeviceRegistry.PointerProfile, DeviceInput) {
+            let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
+                liveAbsoluteSize: nil, returningToBLE: false, inspection: inspection, directory: directory)
+            let input = DeviceInput(host: host, session: session, calibration: profile.calibration,
+                calibrationRequired: profile.calibrationRequired, requiresSystemVerification: profile.requiresSystemVerification,
+                screenSize: { self.size }, sleep: { _ in }, reportSender: { id, _ in reports.append(id) },
+                reportReadiness: { _, _, _ in true })
+            return (profile, input)
+        }
+        let (checking, blocked) = snapshot(.checking)
+        XCTAssertFalse(blocked.isPointerReady)
+        XCTAssertThrowsError(try blocked.tap(x: 0.3, y: 0.5))
+        for mode in [PointerCalibrationMode.automatic, .verifyOnly, .recalibrate] {
+            let response = checking.admission(mode, input: blocked, size: size)?.response(screenID: phone)
+            XCTAssertEqual(response?["state"], "not_started")
+            XCTAssertEqual(response?["reason"], StringsAPI.current.calibrationCheckingSystem)
+        }
+        for version in [original, updated, nil] {
+            let (finished, input) = snapshot(.finished(version))
+            XCTAssertNotEqual(finished.inspection, checking.inspection)
+            XCTAssertEqual(input.isPointerReady, version != updated)
+            let response = finished.admission(.automatic, input: input, size: size)?.response(screenID: phone)
+            XCTAssertEqual(response?["state"], version == updated ? nil : "reused")
+            XCTAssertFalse(blocked.isPointerReady, "An old window reference must not become ready")
+            XCTAssertTrue(reports.isEmpty, "No input may be replayed when the inspection finishes")
+        }
+    }
+
+    func testLegacyAbsoluteRecordCannotVouchForAnUndatedBackupCurve() throws {
+        let host = UUID()
+        try curve(host: host).saveVerified(directory: directory, system: original)
+        let url = PointerModeCache.fileURL(udid: phone, directory: directory)
+        let legacy: [String: Any] = ["schema": 1, "udid": phone, "mode": "absolute",
+            "system": ["version": updated.version, "build": updated.build!]]
+        try JSONSerialization.data(withJSONObject: legacy).write(to: url)
+        let record = try XCTUnwrap(PointerModeCache.load(udid: phone, directory: directory))
+        XCTAssertEqual(PointerModeCache.decision(record: record, system: updated, usableCurve: true), .absolute)
+        let backup = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
+            liveAbsoluteSize: nil, returningToBLE: false, inspection: .finished(updated), directory: directory)
+        XCTAssertTrue(backup.requiresSystemVerification)
+        for inspection in [USBInputController.PointerSystem.checking, .finished(updated)] {
+            let absolute = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
+                liveAbsoluteSize: size, returningToBLE: false, inspection: inspection, directory: directory)
+            let input = DeviceInput(host: host, session: UUID(), reportReadiness: { _, _, _ in true })
+            XCTAssertFalse(absolute.requiresSystemVerification)
+            XCTAssertNil(absolute.calibration)
+            XCTAssertEqual(absolute.admission(.automatic, input: input, size: size)?.response(screenID: phone)["state"],
+                "already_absolute")
+        }
+    }
+
     func testUnknownVersionDoesNotEraseLastKnownSystemOrInventAnUpgrade() throws {
         try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
         for system in [nil, IOSSystemVersion(version: original.version, build: nil)] {
@@ -160,7 +243,7 @@ final class PointerModeCacheTests: XCTestCase {
         jobs.recordRelative(binding)
         func profile(_ udid: String?) -> DeviceRegistry.PointerProfile {
             .init(host: host, udid: udid, size: size, liveAbsoluteSize: jobs.usesAbsolute(binding) ? size : nil,
-                returningToBLE: false, system: original, directory: directory)
+                returningToBLE: false, inspection: .finished(original), directory: directory)
         }
         XCTAssertTrue(profile(nil).physicalIdentityUnresolved)
         XCTAssertFalse(RelativePointerCalibration.requiresCalibration(host: host, screenID: phone, directory: directory))
@@ -206,7 +289,7 @@ final class PointerModeCacheTests: XCTestCase {
         XCTAssertNil(admission(CGSize(width: 1334, height: 750)))
         for returning in [false, true] {
             let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size, liveAbsoluteSize: nil,
-                returningToBLE: returning, system: updated, directory: directory)
+                returningToBLE: returning, inspection: .finished(updated), directory: directory)
             XCTAssertEqual(profile.calibrationRequired, !returning)
             XCTAssertEqual(admission(profile.provenAbsoluteSize), returning ? "already_absolute" : nil)
         }
@@ -244,7 +327,7 @@ final class PointerModeCacheTests: XCTestCase {
             }
             let profile = DeviceRegistry.PointerProfile(host: host, udid: phone, size: size,
                 liveAbsoluteSize: jobs.usesAbsolute(binding) ? size : nil, returningToBLE: false,
-                system: original, directory: directory)
+                inspection: .finished(original), directory: directory)
             XCTAssertEqual(profile.calibrationRequired, !hasCurve)
             let input = DeviceInput(host: host, session: session, calibration: profile.calibration,
                 calibrationRequired: profile.calibrationRequired, screenSize: { self.size },

@@ -46,6 +46,7 @@ struct StringsAPI: LocalizedTable {
     let calibrationSessionNotEstablished: String
     let calibrationSessionChanged: String
     let calibrationRequiresPointerSubscription: String
+    let calibrationCheckingSystem: String
     let calibrationRequiresVerifiedProfileIdentity: String
     let calibrationPairingChanged: String
     let calibrationRetryUnavailable: String
@@ -121,6 +122,7 @@ struct StringsAPI: LocalizedTable {
         calibrationSessionNotEstablished: "蓝牙输入会话尚未建立。请等待蓝牙连接与辅助触控就绪后重试。",
         calibrationSessionChanged: "校准启动前蓝牙会话已变化。请在连接稳定后重试。",
         calibrationRequiresPointerSubscription: "蓝牙尚未订阅指针报告。请重新连接辅助触控后重试。",
+        calibrationCheckingSystem: "正在检查 iOS 版本，请在检查完成后重试指针校准。",
         calibrationRequiresVerifiedProfileIdentity: "画面与 USB 设备的对应关系尚未独立验证，无法写入校准配置。",
         calibrationPairingChanged: "校准启动前蓝牙配对已变化。",
         calibrationRetryUnavailable: "指针校准正在运行，或当前暂不可自动重试。",
@@ -196,6 +198,7 @@ struct StringsAPI: LocalizedTable {
         calibrationSessionNotEstablished: "The Bluetooth input session is not established yet. Wait for Bluetooth and AssistiveTouch, then retry.",
         calibrationSessionChanged: "The Bluetooth session changed before pointer calibration could start. Retry once the connection is stable.",
         calibrationRequiresPointerSubscription: "Bluetooth has not subscribed to pointer reports. Reconnect AssistiveTouch and retry.",
+        calibrationCheckingSystem: "Checking the iOS version. Retry pointer calibration when the check finishes.",
         calibrationRequiresVerifiedProfileIdentity: "The display-to-USB identity is not independently verified, so the profile cannot be saved.",
         calibrationPairingChanged: "The Bluetooth pairing changed before pointer calibration could start.",
         calibrationRetryUnavailable: "Pointer calibration is running or automatic retry is currently unavailable.",

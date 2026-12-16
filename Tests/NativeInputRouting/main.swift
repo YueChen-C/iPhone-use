@@ -16,7 +16,7 @@ func state(_ controller: USBInputController, _ device: Device) -> String {
     controller.status(device)["state"] as? String ?? "ble"
 }
 let mode = CommandLine.arguments.dropFirst().first ?? "normal"
-try require(["normal", "backpressure", "held-pointer", "queued-key", "usb-release-failure", "buttons", "without-buttons", "button-release-failure", "version-gate", "launch-usb"].contains(mode), "unknown mode")
+try require(["normal", "backpressure", "held-pointer", "queued-key", "usb-release-failure", "buttons", "without-buttons", "button-release-failure", "version-gate", "launch-usb", "late-binding"].contains(mode), "unknown mode")
 let controller = USBInputController(), hid = HIDPeripheral.shared
 let pause = InputPause()
 let a = Device(id: ["usb-release-failure", "without-buttons", "button-release-failure"].contains(mode) ? mode : "target", screen: ScreenCaptureSession())
@@ -29,6 +29,55 @@ func input(_ device: Device, _ host: UUID, controller: USBInputController = cont
                             sleep: { _ in if device.id == a.id { pause.pause() } })
     DeviceRegistry.shared.retain(input, for: device)
     return input
+}
+if mode == "late-binding" {
+    let udid = "00008101-0018242C3400001E"
+    let other = "00008101-0018242C3400001F"
+    let third = "00008101-0018242C34000020"
+    let target = Device(id: UUID().uuidString, screen: ScreenCaptureSession(pinnedUDID: udid))
+    let explicit = Device(id: UUID().uuidString, screen: ScreenCaptureSession(pinnedUDID: other))
+    let conflicting = Device(id: UUID().uuidString, screen: ScreenCaptureSession(pinnedUDID: third))
+    let previous = input(target, hostA)
+    _ = input(explicit, hostB)
+    _ = input(conflicting, UUID())
+    USBPhysicalIdentity.shared.bind(conflicting.id, to: other)
+    try require(controller.pointerSystem(for: target.screen, udid: udid).pending,
+                "published identity was treated as a failed version read before inspection")
+    DDIReviewClient.metadataPause.arm()
+    controller.captureDidChange()
+    try require(DDIReviewClient.metadataPause.entered.wait(timeout: .now() + 3) == .success, "inspection missing")
+    for _ in 0..<3 { controller.captureDidChange() }
+    try require(controller.pointerSystem(for: target.screen, udid: udid).pending && DDIReviewClient.inspections(udid) == 1,
+                "pending inspection was lost or repeated")
+    DDIReviewClient.metadataPause.open()
+    try wait("metadata reads did not finish") {
+        [(target, udid), (explicit, other), (conflicting, third)].allSatisfy { device, phone in
+            let inspection = controller.pointerSystem(for: device.screen, udid: phone)
+            return !inspection.pending && inspection.version?.version == "26.5"
+        }
+    }
+    try require(controller.selected(target.id) == .ble && controller.permitsBLE(target.id, generation: nil),
+                "unbound capture switched to USB before identity publication")
+    try controller.select(.ble, device: explicit)
+    try wait("explicit BLE not active") { controller.permitsBLE(explicit.id, generation: nil) }
+    let resolution = USBPhysicalIdentity.shared.resolutionPause
+    resolution.arm()
+    USBPhysicalIdentity.shared.bind(target.id, to: udid)
+    USBPhysicalIdentity.shared.bind(explicit.id, to: other)
+    for _ in 0..<3 { controller.captureDidChange() }
+    try require(resolution.entered.wait(timeout: .now() + 3) == .success, "missing identity resolution")
+    try require(!controller.permitsBluetoothReconnect(target.id) && controller.selected(target.id) == .ble,
+                "BLE wake or USB default before identity resolution completed")
+    resolution.open()
+    try wait("late binding did not prepare the default USB route") { controller.input(target)?.isReady == true }
+    try require(previous.isRetired && controller.permitsBLE(explicit.id, generation: nil),
+                "default bypassed retirement or overrode the explicit choice")
+    try require(controller.selected(conflicting.id) == .ble && DDIReviewClient.inspections(other) == 1,
+                "conflicting capture binding reached USB preflight")
+    try require(DDIReviewClient.inspections(udid) == 2, "expected one metadata read and one USB preflight")
+    try require(controller.stop(), "late-binding USB stop")
+    print("mode=late-binding deferred=true explicitBLEPreserved=true hardware=simulated")
+    exit(0)
 }
 if mode == "launch-usb" {
     let targetUDID = "00008101-0018242C3400001E"

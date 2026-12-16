@@ -43,9 +43,18 @@ final class USBPhysicalIdentity {
     private let lock = NSLock()
     private var bindings: [String: String] = [:]
     func bind(_ identity: String, to udid: String) { lock.withLock { bindings[identity] = udid } }
-    func udid(for identity: String) throws -> String { knownUDID(for: identity) ?? identity }
-    func resolvedUDID(for identity: String) -> String? { knownUDID(for: identity) }
-    func knownUDID(for identity: String) -> String? { lock.withLock { bindings[identity] ?? identity } }
+    func udid(for identity: String) throws -> String {
+        guard let udid = knownUDID(for: identity) else { throw AXDTX.Failure("unbound capture UUID") }
+        return udid
+    }
+    let resolutionPause = InputPause()
+    func resolvedUDID(for identity: String) -> String? {
+        if UUID(uuidString: identity) != nil { resolutionPause.pause() }
+        return knownUDID(for: identity)
+    }
+    func knownUDID(for identity: String) -> String? {
+        lock.withLock { bindings[identity] ?? (UUID(uuidString: identity) == nil ? identity : nil) }
+    }
     func invalidate() {}
     @discardableResult func learn(identity: String, udid: String) -> Bool { false }
 }
@@ -57,15 +66,18 @@ struct DDIReviewResult { let json: String }
 struct DDIReviewClient {
     private static let lock = NSLock()
     private static var reads: [String: Int] = [:]
+    static let metadataPause = InputPause()
     static func inspections(_ id: String) -> Int { lock.withLock { reads[id, default: 0] } }
     init(executable: URL) {}
     func run(_ request: DDIReviewRequest) throws -> DDIReviewResult {
         let versions = ["target": "26.5", "usb-release-failure": "26.5", "without-buttons": "26.5",
+                        "00008101-0018242C3400001F": "26.5", "00008101-0018242C34000020": "26.5",
                         "button-release-failure": "26.5", "00008101-0018242C3400001E": "26.5", "ios15": "15.4", "ios16": "16.7.12",
                         "ios17": "17.0", "unknown-version": "unknown"]
         let id: String
         switch request { case .productVersion(let value): id = value }
         Self.lock.withLock { Self.reads[id, default: 0] += 1 }
+        if id == "00008101-0018242C3400001E" { Self.metadataPause.pause() }
         guard let version = versions[id] else { throw AXDTX.Failure("fixture inspection unavailable") }
         let data = try JSONSerialization.data(withJSONObject: ["productVersion": version])
         return DDIReviewResult(json: String(decoding: data, as: UTF8.self))
@@ -77,6 +89,8 @@ struct DeviceError: Error, CustomStringConvertible {
 }
 final class ScreenCaptureSession {
     fileprivate(set) var id = ""
+    let pinnedUDID: String?
+    init(pinnedUDID: String? = nil) { self.pinnedUDID = pinnedUDID }
     let associationIdentity = UUID()
     let size: CGSize? = .init(width: 1170, height: 2532)
 }
@@ -97,7 +111,7 @@ final class ScreenCaptureManager {
     var all: [ScreenCaptureSession] { lock.withLock { Array(screens.values) } }
     func register(_ screen: ScreenCaptureSession) { lock.withLock { screens[screen.id] = screen } }
     func profileIdentity(for screen: ScreenCaptureSession) -> String? {
-        NativeDDIInspection.canonicalUDID(screen.id)
+        screen.pinnedUDID ?? NativeDDIInspection.canonicalUDID(screen.id)
     }
     func isCurrent(_ screen: ScreenCaptureSession) -> Bool {
         lock.withLock { screens[screen.id] === screen }

@@ -53,7 +53,7 @@ final class DeviceRegistry {
         let liveAbsoluteSize: CGSize?
         let returningToBLE: Bool
         let profile: PointerProfile
-        let system: IOSSystemVersion?
+        var system: IOSSystemVersion? { profile.inspection.version }
     }
 
     /// A normal coordinate input needs a measured curve or a positive absolute
@@ -63,18 +63,27 @@ final class DeviceRegistry {
         let provenAbsoluteSize: CGSize?
         let calibration: RelativePointerCalibration?
         let physicalIdentityUnresolved: Bool
-        let systemChanged: Bool
+        let inspection: USBInputController.PointerSystem
+        let requiresSystemVerification: Bool
         var calibrationRequired: Bool { provenAbsoluteSize == nil && calibration == nil }
 
         init(host: UUID, udid: String?, size: CGSize?, liveAbsoluteSize: CGSize?, returningToBLE: Bool,
-             system: IOSSystemVersion?, directory: URL = RelativePointerCalibration.directoryURL) {
+             inspection: USBInputController.PointerSystem, directory: URL = RelativePointerCalibration.directoryURL) {
+            self.inspection = inspection
             let record = liveAbsoluteSize == nil ? PointerModeCache.load(udid: udid, directory: directory) : nil
-            let decision = PointerModeCache.decision(record: record, system: system, usableCurve: false)
-            provenAbsoluteSize = liveAbsoluteSize ?? (returningToBLE && decision == .absolute ? size : nil)
+            provenAbsoluteSize = liveAbsoluteSize ?? (returningToBLE && record?.mode == .absolute ? size : nil)
             physicalIdentityUnresolved = provenAbsoluteSize == nil && udid == nil
-            systemChanged = decision == .systemChanged
             calibration = provenAbsoluteSize == nil ? RelativePointerCalibration.loadMatchingScreen(
                 host: host, screenSize: size, screenID: udid, directory: directory) : nil
+            requiresSystemVerification = calibration != nil && (inspection.pending
+                || record?.requiresCurveVerification(on: inspection.version) == true)
+        }
+
+        func admission(_ mode: PointerCalibrationMode, input: DeviceInput, size: CGSize) -> PointerCalibrationAdmission? {
+            if inspection.pending && (!mode.reusesExisting || provenAbsoluteSize != size) {
+                return .rejected(StringsAPI.current.calibrationCheckingSystem)
+            }
+            return mode.cachedAdmission(input: input, size: size, provenAbsoluteSize: provenAbsoluteSize)
         }
     }
     private enum ReplacementRecovery {
@@ -287,6 +296,7 @@ final class DeviceRegistry {
                 var pointer = deviceInput.pointerStatus
                 pointer["iosVersion"] = cached.system?.version
                 pointer["iosBuild"] = cached.system?.build
+                pointer["iosVersionPending"] = cached.profile.inspection.pending
                 if !ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen) {
                     pointer["ready"] = false
                     pointer["state"] = "screen-unverified"
@@ -460,7 +470,7 @@ final class DeviceRegistry {
             // Serialize the session snapshot with cache access so a delayed old
             // session cannot replace a newer DeviceInput and split the input queues.
             let session = HIDPeripheral.shared.connectionSession(for: host)
-            let system = screen.flatMap { USBInputController.shared.pointerSystem(for: $0, udid: calibrationID).version }
+            let inspection = screen.map { USBInputController.shared.pointerSystem(for: $0, udid: calibrationID) } ?? .finished(nil)
             let screenID = screen?.id
             let routeGeneration = screenID.map { USBInputController.shared.generation($0) }
             let screenSize = screen?.size
@@ -489,7 +499,7 @@ final class DeviceRegistry {
             if let cached = inputs[host], !cached.input.isRetired,
                 cached.input.session == session, cached.screenID == screenID,
                 cached.profileScreenID == calibrationID,
-                cached.system == system,
+                cached.profile.inspection == inspection,
                 cached.routeGeneration == routeGeneration,
                 cached.liveAbsoluteSize == absoluteSize,
                 cached.returningToBLE == returningToBLE,
@@ -503,14 +513,14 @@ final class DeviceRegistry {
                 retiringInputs[id, default: []].append(old.input)
             }
             let profile = PointerProfile(host: host, udid: calibrationID, size: screenSize,
-                liveAbsoluteSize: absoluteSize, returningToBLE: returningToBLE, system: system)
+                liveAbsoluteSize: absoluteSize, returningToBLE: returningToBLE, inspection: inspection)
             let input = makeInput(
                 host: host, session: session, screen: screen, routeGeneration: routeGeneration,
                 profileScreenID: calibrationID, profile: profile)
             let cached = CachedInput(
                 input: input, screenID: screenID, profileScreenID: calibrationID,
                 screenObject: screen.map(ObjectIdentifier.init), routeGeneration: routeGeneration,
-                liveAbsoluteSize: absoluteSize, returningToBLE: returningToBLE, profile: profile, system: system)
+                liveAbsoluteSize: absoluteSize, returningToBLE: returningToBLE, profile: profile)
             inputs[host] = cached
             return cached
         }
@@ -554,7 +564,7 @@ final class DeviceRegistry {
         let input = DeviceInput(
             host: host, session: session, calibration: calibration,
             calibrationRequired: profile.calibrationRequired,
-            requiresSystemVerification: profile.systemChanged,
+            requiresSystemVerification: profile.requiresSystemVerification,
             physicalIdentityUnresolved: profile.physicalIdentityUnresolved,
             calibrationFilePresent: provenAbsoluteSize == nil && FileManager.default.fileExists(
                 atPath: RelativePointerCalibration.fileURL(host: host).path),
@@ -797,7 +807,7 @@ final class DeviceRegistry {
         guard !input.isRetired else { return rejected(strings.calibrationRetryUnavailable) }
         let session = expectedSession
         guard cached.routeGeneration == routeGeneration else { return rejected(strings.calibrationRequiresBluetooth) }
-        if let admission = mode.cachedAdmission(input: input, size: size, provenAbsoluteSize: cached.profile.provenAbsoluteSize) {
+        if let admission = cached.profile.admission(mode, input: input, size: size) {
             return record(admission, for: context)
         }
         guard let profileScreenID = cached.profileScreenID else {
@@ -996,7 +1006,7 @@ final class DeviceRegistry {
                         guard identityConfirmed(), self.profileIdentity(for: device.screen) == profileScreenID else {
                             throw DeviceError("physical USB identity changed before saving pointer calibration")
                         }
-                        guard USBInputController.shared.pointerSystem(for: device.screen, udid: profileScreenID).version == cached.system,
+                        guard USBInputController.shared.pointerSystem(for: device.screen, udid: profileScreenID) == cached.profile.inspection,
                             try RelativePointerCalibration.storageSnapshot(host: host, screenID: profileScreenID) == originalFiles
                         else { throw DeviceError("pointer system or profile changed before commit") }
                         if let profile {

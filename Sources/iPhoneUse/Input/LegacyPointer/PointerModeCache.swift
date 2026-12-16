@@ -24,6 +24,15 @@ struct PointerModeCache: Codable, Equatable {
     let udid: String
     let system: IOSSystemVersion?
     let mode: Mode
+    // Schema 1 relative records already describe the curve. An old absolute
+    // record has no evidence about the system that verified its backup curve.
+    private let backupCurveSystem: IOSSystemVersion?
+    private var curveSystem: IOSSystemVersion? { mode == .relative ? system : backupCurveSystem }
+
+    func requiresCurveVerification(on current: IOSSystemVersion?) -> Bool {
+        guard let curveSystem else { return mode == .absolute }
+        return current.map(curveSystem.differs) ?? false
+    }
 
     static func fileURL(udid: String, directory: URL) -> URL {
         let name = RelativePointerCalibration.screenFileURL(screenID: udid, directory: directory).lastPathComponent
@@ -41,7 +50,7 @@ struct PointerModeCache: Codable, Equatable {
     static func decision(record: Self?, system: IOSSystemVersion?, usableCurve: Bool) -> Decision {
         // Only relative devices need to check whether a new OS gained absolute support.
         if record?.mode == .absolute { return .absolute }
-        if let previous = record?.system, let system, previous.differs(from: system) { return .systemChanged }
+        if record?.requiresCurveVerification(on: system) == true { return .systemChanged }
         // Also migrate pre-cache installations, but not broken or rotated profiles.
         return usableCurve ? .relative : .discover
     }
@@ -61,9 +70,11 @@ struct PointerModeCache: Codable, Equatable {
             throw DeviceError("pointer mode requires a physical iPhone UDID")
         }
         let previous = load(udid: id, directory: directory)
-        var version = system ?? previous?.system
-        if let old = previous?.system, version?.version == old.version, version?.build == nil { version = old }
-        let updated = Self(schema: 1, udid: id, system: version, mode: mode)
+        let old = mode == .relative ? previous?.curveSystem : previous?.system
+        var version = system ?? old
+        if let old, version?.version == old.version, version?.build == nil { version = old }
+        let updated = Self(schema: 1, udid: id, system: version, mode: mode,
+            backupCurveSystem: mode == .absolute ? previous?.curveSystem : nil)
         guard updated != previous else { return }
         let url = fileURL(udid: id, directory: directory)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
