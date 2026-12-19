@@ -75,7 +75,9 @@ enum CoreDeviceTouchBroker {
         "com.apple.coredevice.powerAssertionTaken",
     ]
 
-    static func assertionInput(endpoint: xpc_endpoint_t, dialect: Dialect) -> xpc_object_t {
+    // CoreDevice 699 can report a paired device as Available without a tunnel.
+    // Keep the same connectivity requirements as devicectl for the assertion lifetime.
+    static func assertionInput(endpoint: xpc_endpoint_t, dialect: Dialect, version: String) -> xpc_object_t {
         let input = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(input, "reason", "iphone-use native USB control session")
         switch dialect {
@@ -86,7 +88,12 @@ enum CoreDeviceTouchBroker {
         case .actionIdentifier:
             let requirements = xpc_dictionary_create(nil, nil, 0)
             let states = xpc_array_create(nil, 0)
-            for identifier in actionIdentifierDeviceStates {
+            var required = actionIdentifierDeviceStates
+            if let major = Int(version.prefix(while: { $0.isNumber })), major >= 699 {
+                required += ["com.apple.coredevice.secureNetworkingAvailable",
+                             "com.apple.coredevice.remoteServiceDiscoveryTrustedConnectivityAvailable"]
+            }
+            for identifier in required {
                 let state = xpc_dictionary_create(nil, nil, 0)
                 xpc_dictionary_set_string(state, "identifier", identifier)
                 xpc_array_append_value(states, state)
@@ -107,11 +114,21 @@ enum CoreDeviceTouchBroker {
         "CoreDevice.AssertionFulfilledMessage",
     ]
 
-    static func fulfilledIdentifier(_ message: xpc_object_t, deviceIdentifier: String) -> String? {
+    static func fulfilledValue(_ message: xpc_object_t) -> xpc_object_t? {
         guard xpc_get_type(message) == XPC_TYPE_DICTIONARY,
               let type = xpc_dictionary_get_string(message, "mangledTypeName"),
-              fulfilledTypeNames.contains(String(cString: type)),
-              let value = xpc_dictionary_get_value(message, "value"), xpc_get_type(value) == XPC_TYPE_DICTIONARY,
+              let value = xpc_dictionary_get_value(message, "value"), xpc_get_type(value) == XPC_TYPE_DICTIONARY else { return nil }
+        if fulfilledTypeNames.contains(String(cString: type)) { return value }
+        // 699 sends accepted first. Only the fulfilled case carries the snapshot.
+        guard String(cString: type) == "CoreDevice.UsageAssertionSideChannelMessage",
+              xpc_dictionary_get_count(value) == 1,
+              let fulfilled = xpc_dictionary_get_value(value, "fulfilled"), xpc_get_type(fulfilled) == XPC_TYPE_DICTIONARY,
+              let payload = xpc_dictionary_get_value(fulfilled, "_0"), xpc_get_type(payload) == XPC_TYPE_DICTIONARY else { return nil }
+        return payload
+    }
+
+    static func fulfilledIdentifier(_ message: xpc_object_t, deviceIdentifier: String) -> String? {
+        guard let value = fulfilledValue(message),
               let identifier = xpc_dictionary_get_value(value, "identifier"),
               xpc_get_type(identifier) == XPC_TYPE_UUID, let assertionBytes = xpc_uuid_get_bytes(identifier),
               let snapshot = xpc_dictionary_get_value(value, "updatedSnapshot"), xpc_get_type(snapshot) == XPC_TYPE_DICTIONARY,
@@ -157,8 +174,44 @@ enum CoreDeviceTouchBroker {
         return NativeDDIInspection.canonicalUDID(String(cString: raw))
     }
 
-    static func withSession(physicalID: String,
-                            body: (xpc_connection_t, DispatchQueue, String, String, Dialect) throws -> Void) throws {
+    static func assertionFailure(_ error: xpc_object_t, depth: Int = 0) -> USBPreparationFailure? {
+        guard depth < 5, xpc_get_type(error) == XPC_TYPE_DICTIONARY else { return nil }
+        if let info = xpc_dictionary_get_value(error, "userInfo"), xpc_get_type(info) == XPC_TYPE_DICTIONARY,
+           let nested = xpc_dictionary_get_value(info, "NSUnderlyingError"),
+           let failure = assertionFailure(nested, depth: depth + 1), failure.reason == .deviceLocked { return failure }
+        guard let domain = xpc_dictionary_get_string(error, "domain"),
+              String(cString: domain) == "com.apple.dt.CoreDeviceError" else { return nil }
+        let code = xpc_dictionary_get_int64(error, "code")
+        switch code {
+        case 10003: return USBPreparationFailure(.deviceLocked, "CoreDevice 10003: unlock this iPhone before preparing USB")
+        case 1011, 4011: return USBPreparationFailure(.connectionUnavailable, "CoreDevice \(code): control connection unavailable")
+        default: return nil
+        }
+    }
+
+    // Retry only acquisition. Once a verified session has been handed to the
+    // worker, even a matching error must never cause its commands to run again.
+    static func acquire(_ attempt: (_ markStarted: () -> Void) throws -> Void) throws {
+        var started = false
+        do { try attempt { started = true } }
+        catch let failure as USBPreparationFailure where !started && failure.reason == .connectionUnavailable {
+            Thread.sleep(forTimeInterval: 0.35)
+            try attempt { started = true }
+        }
+    }
+
+    typealias SessionBody = (xpc_connection_t, DispatchQueue, String, String, Dialect) throws -> Void
+
+    static func withSession(physicalID: String, body: SessionBody) throws {
+        try acquire { markStarted in
+            try openSession(physicalID: physicalID) { service, queue, identifier, version, dialect in
+                markStarted()
+                try body(service, queue, identifier, version, dialect)
+            }
+        }
+    }
+
+    private static func openSession(physicalID: String, body: SessionBody) throws {
         guard let targetUDID = NativeDDIInspection.canonicalUDID(physicalID) else {
             throw USBPreparationFailure(.identityUnavailable, "USB control requires a full USB UDID")
         }
@@ -256,19 +309,22 @@ enum CoreDeviceTouchBroker {
         let assertion = featureRequest(
             "com.apple.coredevice.feature.acquireusageassertion",
             action: dialect == .actionIdentifier ? "com.apple.coredevice.action.acquireusageassertion" : nil,
-            input: assertionInput(endpoint: xpc_endpoint_create(listener), dialect: dialect),
+            input: assertionInput(endpoint: xpc_endpoint_create(listener), dialect: dialect, version: version),
             deviceIdentifier: deviceIdentifier, version: version)
         xpc_connection_send_message_with_reply(service, assertion, queue) { reply in
             assertionReply.put(reply); fulfilled.signal()
         }
         guard fulfilled.wait(timeout: .now() + 12) == .success, let reply = assertionReply.get() else {
-            throw AXDTX.Failure("Broker usage assertion timed out; capability result inconclusive; no touch sent")
+            throw USBPreparationFailure(.timedOut, "Broker usage assertion timed out; no touch sent")
         }
         guard fulfilledIdentifier(reply, deviceIdentifier: deviceIdentifier) != nil else {
+            if xpc_get_type(reply) == XPC_TYPE_DICTIONARY,
+               let error = xpc_dictionary_get_value(reply, "CoreDevice.error"),
+               let failure = assertionFailure(error) { throw failure }
             let description = xpc_copy_description(reply); defer { free(description) }
             throw AXDTX.Failure("Broker usage assertion was not fulfilled: \(String(cString: description)); no touch sent")
         }
-        guard let value = xpc_dictionary_get_value(reply, "value"),
+        guard let value = fulfilledValue(reply),
               let updated = xpc_dictionary_get_value(value, "updatedSnapshot"),
               let info = xpc_dictionary_get_value(updated, "deviceInfo"),
               let identity = deviceIdentity(info), identity.udid == targetUDID else {
