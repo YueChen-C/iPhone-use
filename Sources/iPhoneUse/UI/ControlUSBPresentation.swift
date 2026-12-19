@@ -5,7 +5,7 @@ import Foundation
 struct ControlUSBPresentation: Equatable {
     enum Recovery {
         case wait, connect, identity, display, services, host, device
-        case trust, developerMode, ddi, select
+        case trust, developerMode, ddi, select, unlock, connection
     }
     let state: InputBackendReadiness
     let reason: USBPreparationFailure.Reason?
@@ -45,6 +45,8 @@ struct ControlUSBPresentation: Equatable {
     }
     var recovery: Recovery {
         if !hasScreen { return .connect }
+        if reason == .deviceLocked { return .unlock }
+        if reason == .connectionUnavailable { return .connection }
         if reason == .displayUnavailable { return .display }
         if reason == .serviceUnavailable || reason == .touchscreenUnavailable { return .services }
         switch state {

@@ -96,7 +96,7 @@ enum NativeDDIInspection {
     }
 
     static func productVersion(physicalID: String) throws -> ProductVersionReport {
-        try withTrustedUSBDevice(physicalID: physicalID, read: { value in try value("ProductVersion") }) {
+        try withTrustedUSBDevice(physicalID: physicalID, retrySessionStart: true, read: { value in try value("ProductVersion") }) {
             _, _, udid, version in ProductVersionReport(physicalID: udid, productVersion: version)
         }
     }
@@ -125,7 +125,7 @@ enum NativeDDIInspection {
     // Basic metadata is read in a bounded child using an already trusted USB
     // session. The caller can inspect mounted images after that session closes.
     private static func withTrustedUSBDevice<Values, T>(
-        physicalID: String, read: ((String) throws -> String) throws -> Values,
+        physicalID: String, retrySessionStart: Bool = false, read: ((String) throws -> String) throws -> Values,
         _ body: (UnsafeMutableRawPointer, UnsafeRawPointer, String, Values) throws -> T
     ) throws -> T {
         guard let canonicalID = canonicalUDID(physicalID) else {
@@ -171,7 +171,19 @@ enum NativeDDIInspection {
                 throw DDIManagementError("DDI requires an already trusted, exact USB device; pairing refused")
             }
             try check(validate(device), "DDI validate existing pairing")
-            try check(start(device), "DDI start existing session")
+            var result = start(device)
+            // The read-only launch check can transiently fail with 0xe8000084.
+            // Never retry a DDI transaction or repeat any input.
+            if retrySessionStart && UInt32(bitPattern: result) == 0xe8000084 {
+                Thread.sleep(forTimeInterval: 0.4)
+                guard interface(device) == 1, paired(device) == 1,
+                      sameIdentity(identifier(device)?.takeRetainedValue() as String?, canonicalID) else {
+                    throw DDIManagementError("USB identity changed before version check")
+                }
+                try check(validate(device), "DDI revalidate existing pairing")
+                result = start(device)
+            }
+            try check(result, "DDI start existing session")
             var sessionOpen = true
             defer { if sessionOpen { _ = stop(device) } }
             func value(_ key: String) throws -> String {
