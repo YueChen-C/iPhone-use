@@ -1225,9 +1225,14 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
     }
 }
 
+protocol CaptureProbeScreen: AnyObject {
+    var captureRun: UInt64 { get }
+    func observationFrame() -> ScreenCaptureFrameStore.Snapshot?
+}
+
 /// One physical iPhone's public screen identity. Acquisition may come from a
 /// different nominal AVFoundation UID after independent USB verification.
-final class ScreenCaptureSession {
+final class ScreenCaptureSession: CaptureProbeScreen {
     let id: String
     let name: String
     let associationIdentity: UUID
@@ -1335,8 +1340,9 @@ final class ScreenCaptureSession {
                     expectedCaptureRun: expectedCaptureRun, expectedSize: expectedSize)
             }
             if let result = displayIdentity.read(read) ?? read() { return result }
-            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-            Thread.sleep(forTimeInterval: min(0.01, max(0, deadline - ProcessInfo.processInfo.systemUptime)))
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            Thread.sleep(forTimeInterval: min(CaptureFrameFreshness.pollInterval, remaining))
         } while true
         return nil
     }
@@ -1354,6 +1360,7 @@ struct CaptureProbeObservation {
 
 enum CaptureFrameFreshness {
     static let probeWaitBudget: TimeInterval = 0.75
+    static let pollInterval: TimeInterval = 0.01
     static let maximumProbeFrameAge: TimeInterval = 1
 
     static func isUsable(
@@ -1995,8 +2002,18 @@ final class ScreenCaptureSource:
                 sequence: frame.sequence, after: afterSequence, receivedAt: frame.receivedAt,
                 now: ProcessInfo.processInfo.systemUptime, afterReceivedAt: afterReceivedAt),
             Self.accepts(frame, expectedSize: expectedSize),
-            let pixels = Self.grayscale(frame.buffer, width: width, height: height)
+            let result = Self.renderProbeObservation(frame, captureRun: run, width: width, height: height,
+                includeFullResolution: includeFullResolution),
+            lifecycle.captureRun == run
         else { return nil }
+        return result
+    }
+
+    static func renderProbeObservation(
+        _ frame: ScreenCaptureFrameStore.Snapshot, captureRun: UInt64,
+        width: Int, height: Int, includeFullResolution: Bool
+    ) -> CaptureProbeObservation? {
+        guard let pixels = grayscale(frame.buffer, width: width, height: height) else { return nil }
         let fullResolutionPixels: [UInt8]?
         if includeFullResolution {
             let fullWidth = CVPixelBufferGetWidth(frame.buffer)
@@ -2006,10 +2023,9 @@ final class ScreenCaptureSource:
         } else {
             fullResolutionPixels = nil
         }
-        guard lifecycle.captureRun == run else { return nil }
         return CaptureProbeObservation(
             pixels: pixels, fullResolutionPixels: fullResolutionPixels,
-            sequence: frame.sequence, receivedAt: frame.receivedAt, captureRun: run)
+            sequence: frame.sequence, receivedAt: frame.receivedAt, captureRun: captureRun)
     }
 
     /// Render outside the frame-state lock. Retaining the snapshot keeps this

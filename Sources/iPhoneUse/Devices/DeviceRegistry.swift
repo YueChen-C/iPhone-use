@@ -1790,7 +1790,7 @@ final class DeviceRegistry {
                     isReady: { isReady(.absolutePointer) },
                     capture: { nil },
                     captureAfter: { boundary in
-                        guard let frames = self.freshProbeThumbnails(
+                        guard let frames = Self.freshProbeThumbnails(
                             screens, lastSequences: &lastSequences,
                             expectedCaptureRuns: expectedCaptureRuns, afterReceivedAt: boundary,
                             width: PointerScreenMatcher.width, height: PointerScreenMatcher.height)
@@ -1896,7 +1896,7 @@ final class DeviceRegistry {
                     preparePosition: preparePosition, isReady: { isReady(.relativeMouse) },
                     capture: { rankedScreens.map { _ in nil } },
                     captureAfter: { boundary in
-                        guard let frames = self.freshProbeThumbnails(
+                        guard let frames = Self.freshProbeThumbnails(
                             rankedScreens, lastSequences: &lastSequences,
                             expectedCaptureRuns: expectedRuns, afterReceivedAt: boundary,
                             width: RelativePointerScreenMatcher.width, height: RelativePointerScreenMatcher.height,
@@ -1957,27 +1957,49 @@ final class DeviceRegistry {
         return finished(evidence)
     }
 
-    private func freshProbeThumbnails(
-        _ screens: [ScreenCaptureSession], lastSequences: inout [ObjectIdentifier: UInt64],
+    /// All capture queues publish concurrently. Retain each screen's first usable
+    /// snapshot before spending time rendering any of them, in one bounded round.
+    static func freshProbeThumbnails<Screen: CaptureProbeScreen>(
+        _ screens: [Screen], lastSequences: inout [ObjectIdentifier: UInt64],
         expectedCaptureRuns: [ObjectIdentifier: UInt64], afterReceivedAt: TimeInterval,
-        width: Int, height: Int, fullResolutionScreen: ObjectIdentifier? = nil
+        width: Int, height: Int, fullResolutionScreen: ObjectIdentifier? = nil,
+        now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sleep: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:)
     ) -> [CaptureProbeObservation]? {
+        let deadline = now() + CaptureFrameFreshness.probeWaitBudget
+        var frames: [ObjectIdentifier: ScreenCaptureFrameStore.Snapshot] = [:]
+        while frames.count < screens.count {
+            for screen in screens {
+                let key = ObjectIdentifier(screen)
+                guard screen.captureRun == expectedCaptureRuns[key] else { return nil }
+                if frames[key] != nil { continue }
+                guard let frame = screen.observationFrame(), frame.receivedAt <= deadline,
+                    CaptureFrameFreshness.isUsable(
+                        sequence: frame.sequence, after: lastSequences[key] ?? 0,
+                        receivedAt: frame.receivedAt, now: now(), afterReceivedAt: afterReceivedAt)
+                else { continue }
+                frames[key] = frame
+            }
+            if frames.count == screens.count { break }
+            let remaining = deadline - now()
+            guard remaining > 0 else { return nil }
+            sleep(min(CaptureFrameFreshness.pollInterval, remaining))
+        }
+
         var observations: [CaptureProbeObservation] = []
         observations.reserveCapacity(screens.count)
-        let deadline = ProcessInfo.processInfo.systemUptime + CaptureFrameFreshness.probeWaitBudget
         for screen in screens {
             let key = ObjectIdentifier(screen)
-            guard let expectedRun = expectedCaptureRuns[key], screen.captureRun == expectedRun,
-                let observation = screen.pairingObservation(
-                    width: width, height: height, includeFullResolution: key == fullResolutionScreen,
-                    afterSequence: lastSequences[key] ?? 0, afterReceivedAt: afterReceivedAt,
-                    expectedCaptureRun: expectedRun,
-                    timeout: max(0, deadline - ProcessInfo.processInfo.systemUptime)),
-                observation.captureRun == expectedRun, screen.captureRun == expectedRun
+            guard let frame = frames[key], let run = expectedCaptureRuns[key],
+                let observation = ScreenCaptureSource.renderProbeObservation(frame, captureRun: run,
+                    width: width, height: height, includeFullResolution: key == fullResolutionScreen)
             else { return nil }
-            lastSequences[key] = observation.sequence
             observations.append(observation)
         }
+        // A peer can restart after we retain its frame, including during rendering.
+        // Advance all cursors together only after the whole batch is still valid.
+        guard screens.allSatisfy({ $0.captureRun == expectedCaptureRuns[ObjectIdentifier($0)] }) else { return nil }
+        for (key, frame) in frames { lastSequences[key] = frame.sequence }
         return observations
     }
 
