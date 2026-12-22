@@ -21,6 +21,7 @@ swiftc Tests/NativeInputRouting/Support.swift \
     Sources/iPhoneUse/UI/ControlUSBPresentation.swift \
     Sources/iPhoneUse/Bluetooth/HIDReports.swift Sources/iPhoneUse/Bluetooth/HIDConnectionState.swift \
     Sources/iPhoneUse/Devices/DevicePairing.swift Sources/iPhoneUse/Devices/RelativePointerScreenMatcher.swift \
+    Sources/iPhoneUse/Devices/PointerCalibrationJobs.swift \
     Sources/iPhoneUse/Input/LegacyPointer/RelativePointerCalibration.swift \
     Sources/iPhoneUse/Input/LegacyPointer/PointerMotionObservation.swift \
     Sources/iPhoneUse/Input/LegacyPointer/AutomaticPointerCalibration.swift \

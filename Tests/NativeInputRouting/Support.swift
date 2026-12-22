@@ -91,8 +91,11 @@ final class ScreenCaptureSession {
     fileprivate(set) var id = ""
     let pinnedUDID: String?
     init(pinnedUDID: String? = nil) { self.pinnedUDID = pinnedUDID }
+    let sourceInstanceID = UUID()
+    let captureRun: UInt64 = 1
     let associationIdentity = UUID()
     let size: CGSize? = .init(width: 1170, height: 2532)
+    var expectedSize: CGSize? { size }
 }
 struct Device {
     let id: String
