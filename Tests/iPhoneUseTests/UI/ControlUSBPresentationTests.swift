@@ -11,6 +11,19 @@ final class ControlUSBPresentationTests: XCTestCase {
         return .init(snapshot: snapshot, inputReady: ready, hasScreen: hasScreen)
     }
 
+    func testCoreDeviceRecoveryKeepsSetupSeparate() {
+        let locked = presentation(.failed, reason: .deviceLocked)
+        let disconnected = presentation(.failed, reason: .connectionUnavailable)
+        XCTAssertEqual(locked.recovery, .unlock)
+        XCTAssertEqual(disconnected.recovery, .connection)
+        XCTAssertTrue(StringsUSBControl.zh.status(locked).contains("解锁"))
+        XCTAssertTrue(StringsUSBControl.en.status(disconnected).contains("connection"))
+        for value in [locked, disconnected] {
+            XCTAssertTrue(value.offersPreparationRetry)
+            XCTAssertFalse(value.offersUSBSetup)
+        }
+    }
+
     func testExplicitPreparationRetryIsNotOfferedWhileReadyBusyUnsupportedOrAbsent() {
         for state in [InputBackendReadiness.failed, .identityUnverified, .disconnected, .requiresTrust,
                       .requiresDeveloperMode, .requiresDDI] {

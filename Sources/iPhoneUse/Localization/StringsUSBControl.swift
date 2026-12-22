@@ -20,6 +20,8 @@ struct StringsUSBControl: LocalizedTable {
         status(value, language: .zh)
     }, guidance: { recovery in
         switch recovery {
+        case .unlock: "请解锁这台 iPhone，保持亮屏并竖放，再点击“重新准备 USB”。"
+        case .connection: "请保持 USB 连接，解锁这台 iPhone，稍后点击“重新准备 USB”。"
         case .wait: "正在准备或释放旧会话；请等待。不会自动重放输入。"
         case .connect: "连接并解锁这台原设备，确认画面身份；就绪前无法输入。"
         case .identity: "确认这台原设备的画面与身份；不要根据名称或列表顺序选择其他手机。确认后重新选择 USB Touch。"
@@ -44,6 +46,8 @@ struct StringsUSBControl: LocalizedTable {
         status(value, language: .en)
     }, guidance: { recovery in
         switch recovery {
+        case .unlock: "Unlock this iPhone, keep it awake in portrait, then click Prepare USB again."
+        case .connection: "Keep USB connected, unlock this iPhone and click Prepare USB again in a moment."
         case .wait: "Preparing or releasing the previous session. Please wait; input is never replayed automatically."
         case .connect: "Connect and unlock this original device and verify its screen identity. Input remains unavailable until ready."
         case .identity: "Verify this original device's screen and identity, not its name or list order. Then explicitly reselect USB Touch."
@@ -66,6 +70,8 @@ struct StringsUSBControl: LocalizedTable {
     private static func status(_ value: ControlUSBPresentation, language: AppLanguage) -> String {
         func text(_ zh: String, _ en: String) -> String { "USB · " + (language == .zh ? zh : en) }
         if !value.hasScreen { return text("等待原设备", "Waiting for original device") }
+        if value.reason == .deviceLocked { return text("请解锁 iPhone", "Unlock iPhone") }
+        if value.reason == .connectionUnavailable { return text("控制连接未建立", "Control connection unavailable") }
         if value.reason == .displayUnavailable { return text("画面条件不符", "Display unavailable") }
         if value.reason == .touchscreenUnavailable { return text("触屏能力不可用", "Touch surface unavailable") }
         if value.reason == .serviceUnavailable { return text("服务不可用", "Service unavailable") }
