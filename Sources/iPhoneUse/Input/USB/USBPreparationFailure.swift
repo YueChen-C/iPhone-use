@@ -12,6 +12,8 @@ struct USBPreparationFailure: Error, CustomStringConvertible, Equatable {
         case displayUnavailable = "display_unavailable"
         case touchscreenUnavailable = "touchscreen_unavailable"
         case serviceUnavailable = "service_unavailable"
+        case deviceLocked = "device_locked"
+        case connectionUnavailable = "connection_unavailable"
         case timedOut = "preparation_timeout"
         case workerDisconnected = "worker_disconnected"
         case workerProtocol = "worker_protocol"

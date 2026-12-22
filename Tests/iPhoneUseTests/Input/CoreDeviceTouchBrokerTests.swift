@@ -38,6 +38,62 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
         }
     }
 
+    func testModernConnectivityRequirements() throws {
+        let minter = EndpointMinter()
+        let input = CoreDeviceTouchBroker.assertionInput(endpoint: minter.endpoint(), dialect: .actionIdentifier, version: "699.4")
+        let requirements = try XCTUnwrap(dictionary(input, "requirements"))
+        let states = try XCTUnwrap(xpc_dictionary_get_value(requirements, "deviceStates"))
+        var names = Set<String>()
+        xpc_array_apply(states) { _, state in
+            if let name = self.string(state, "identifier") { names.insert(name) }
+            return true
+        }
+        XCTAssertEqual(names, Set(CoreDeviceTouchBroker.actionIdentifierDeviceStates + [
+            "com.apple.coredevice.secureNetworkingAvailable",
+            "com.apple.coredevice.remoteServiceDiscoveryTrustedConnectivityAvailable"]))
+    }
+
+    func testConnectionRetryStopsBeforeAnyReplay() throws {
+        let transient = USBPreparationFailure(.connectionUnavailable, "1011")
+        var tries = 0
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire { _ in tries += 1; throw transient })
+        XCTAssertEqual(tries, 2)
+        tries = 0
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire { started in started(); tries += 1; throw transient })
+        XCTAssertEqual(tries, 1)
+    }
+
+    func testTransientAcquisitionCanRecoverButLockedDeviceDoesNotRetry() throws {
+        var attempts = 0
+        try CoreDeviceTouchBroker.acquire { started in
+            attempts += 1
+            if attempts == 1 { throw USBPreparationFailure(.connectionUnavailable, "4011") }
+            started()
+        }
+        XCTAssertEqual(attempts, 2)
+        attempts = 0
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire { _ in
+            attempts += 1
+            throw USBPreparationFailure(.deviceLocked, "10003")
+        })
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testCoreDeviceErrorEvidence() {
+        let error = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_int64(error, "code", 1011)
+        XCTAssertNil(CoreDeviceTouchBroker.assertionFailure(error))
+        xpc_dictionary_set_string(error, "domain", "com.apple.dt.CoreDeviceError")
+        XCTAssertEqual(CoreDeviceTouchBroker.assertionFailure(error)?.reason, .connectionUnavailable)
+        xpc_dictionary_set_int64(error, "code", 4011)
+        XCTAssertEqual(CoreDeviceTouchBroker.assertionFailure(error)?.reason, .connectionUnavailable)
+        xpc_dictionary_set_int64(error, "code", 10003)
+        let outer = xpc_dictionary_create(nil, nil, 0), info = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_value(info, "NSUnderlyingError", error)
+        xpc_dictionary_set_value(outer, "userInfo", info)
+        XCTAssertEqual(CoreDeviceTouchBroker.assertionFailure(outer)?.reason, .deviceLocked)
+    }
+
     func testLegacyRequestUsesFeatureOnlyAndKeepsTheVersionClaim() {
         let input = xpc_dictionary_create(nil, nil, 0)
         let request = CoreDeviceTouchBroker.featureRequest(
@@ -65,7 +121,7 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
 
     func testLegacyAssertionUsesRequiredPreparednessBits() {
         let minter = EndpointMinter()
-        let input = CoreDeviceTouchBroker.assertionInput(endpoint: minter.endpoint(), dialect: .legacy)
+        let input = CoreDeviceTouchBroker.assertionInput(endpoint: minter.endpoint(), dialect: .legacy, version: "397.24")
         XCTAssertNotNil(string(input, "reason"))
         XCTAssertNil(dictionary(input, "requirements"))
         guard let options = dictionary(input, "options") else { return XCTFail("Expected legacy options") }
@@ -76,7 +132,7 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
 
     func testActionAssertionCarriesFullyQualifiedDeviceStates() {
         let minter = EndpointMinter()
-        let input = CoreDeviceTouchBroker.assertionInput(endpoint: minter.endpoint(), dialect: .actionIdentifier)
+        let input = CoreDeviceTouchBroker.assertionInput(endpoint: minter.endpoint(), dialect: .actionIdentifier, version: "651")
         XCTAssertNotNil(string(input, "reason"))
         XCTAssertNil(dictionary(input, "options"))
         let requirements = dictionary(input, "requirements")
@@ -106,7 +162,7 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
         XCTAssertEqual(xpc_get_type(endpoint), XPC_TYPE_ENDPOINT)
     }
 
-    func testFulfilmentAcceptsBothMangledTypeNamesButRequiresTheExactDevice() {
+    func testFulfilmentAcceptsLegacyAndSideChannelMessagesOnlyForExactDevice() {
         let deviceIdentifier = "8D3E624E-5D7F-5790-A33D-F70158319417"
         let assertion = UUID()
         func message(typeName: String, device: String) -> xpc_object_t {
@@ -122,6 +178,20 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
             xpc_dictionary_set_value(message, "value", value)
             return message
         }
+        let modern = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(modern, "mangledTypeName", "CoreDevice.UsageAssertionSideChannelMessage")
+        let cases = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_value(modern, "value", cases)
+        let payload = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_value(cases, "accepted", payload)
+        XCTAssertNil(CoreDeviceTouchBroker.fulfilledIdentifier(modern, deviceIdentifier: deviceIdentifier))
+        xpc_dictionary_set_value(cases, "accepted", nil)
+        xpc_dictionary_set_value(cases, "fulfilled", payload)
+        XCTAssertNil(CoreDeviceTouchBroker.fulfilledIdentifier(modern, deviceIdentifier: deviceIdentifier))
+        let inner = message(typeName: "", device: deviceIdentifier)
+        xpc_dictionary_set_value(payload, "_0", xpc_dictionary_get_value(inner, "value"))
+        XCTAssertEqual(CoreDeviceTouchBroker.fulfilledIdentifier(modern, deviceIdentifier: deviceIdentifier), assertion.uuidString)
+        XCTAssertNil(CoreDeviceTouchBroker.fulfilledIdentifier(modern, deviceIdentifier: UUID().uuidString))
         for typeName in CoreDeviceTouchBroker.fulfilledTypeNames {
             XCTAssertEqual(
                 CoreDeviceTouchBroker.fulfilledIdentifier(
