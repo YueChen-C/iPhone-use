@@ -156,6 +156,22 @@ struct PointerCalibrationJobs {
     }
     typealias AbsoluteProof = MotionBinding
 
+    /// Inputs for the same physical phone share this gate across cache and route
+    /// changes. A successful commit issues a fresh gate for the new profile so
+    /// outstanding references to the old curve stay blocked.
+    final class CurveVerification {
+        private let lock = NSLock()
+        private var pending = false
+
+        var isPending: Bool { lock.withLock { pending } }
+        fileprivate func require() { lock.withLock { pending = true } }
+    }
+
+    private struct RelativeMatch {
+        let binding: MotionBinding
+        let probedAbsolute: Bool
+    }
+
     private struct Job {
         let identity: Identity
         let allowsAutomaticRetry: Bool
@@ -175,7 +191,19 @@ struct PointerCalibrationJobs {
     private var attempted: Set<Identity> = []
     private var verified: Set<Identity> = []
     private var absoluteProofs: [String: AbsoluteProof] = [:]
-    private var relativeMatches: [String: MotionBinding] = [:]
+    private var relativeMatches: [String: RelativeMatch] = [:]
+    private var curveVerifications: [String: CurveVerification] = [:]
+
+    mutating func curveVerification(for udid: String) -> CurveVerification {
+        if let current = curveVerifications[udid] { return current }
+        let gate = CurveVerification()
+        curveVerifications[udid] = gate
+        return gate
+    }
+
+    mutating func completeCurveVerification(for udid: String) {
+        curveVerifications[udid] = nil
+    }
 
     func usesAbsolute(_ proof: AbsoluteProof) -> Bool {
         absoluteProofs[proof.identity.screenID] == proof
@@ -194,11 +222,16 @@ struct PointerCalibrationJobs {
         absoluteProofs[proof.identity.screenID] = proof
     }
 
-    func matchedRelative(_ binding: MotionBinding) -> Bool {
-        relativeMatches[binding.identity.screenID] == binding
+    func matchedRelative(_ binding: MotionBinding, requiresSystemVerification: Bool = false) -> Bool {
+        guard let match = relativeMatches[binding.identity.screenID], match.binding == binding else { return false }
+        // A cached relative-only probe can start before the version read finishes.
+        // It proves ownership but cannot stand in for an upgrade's absolute test.
+        return !requiresSystemVerification || match.probedAbsolute
     }
 
-    mutating func recordRelative(_ binding: MotionBinding) {
+    mutating func recordRelative(
+        _ binding: MotionBinding, probedAbsolute: Bool = false, rediscoveredProfileID: String? = nil
+    ) {
         let id = binding.identity
         // A completed absolute check must not consume the first relative
         // measurement for the same connection. Never reset an active worker
@@ -211,7 +244,8 @@ struct PointerCalibrationJobs {
             attempted.remove(id)
         }
         clearAbsolute(screenID: id.screenID)
-        relativeMatches[id.screenID] = binding
+        relativeMatches[id.screenID] = RelativeMatch(binding: binding, probedAbsolute: probedAbsolute)
+        if let rediscoveredProfileID { curveVerification(for: rediscoveredProfileID).require() }
     }
 
     mutating func clearAbsolute(screenID: String) {

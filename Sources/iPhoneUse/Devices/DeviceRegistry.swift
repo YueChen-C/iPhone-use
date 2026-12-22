@@ -118,6 +118,7 @@ final class DeviceRegistry {
     private var probeActivities: [ObjectIdentifier: (input: DeviceInput, sequence: UInt64)]?
     private struct ProbeEvidence {
         let session: UUID?
+        var probedAbsolute = false
         var scores: [ObjectIdentifier: Int] = [:]
         var absoluteScreens: Set<ObjectIdentifier> = []
         var results: [ObjectIdentifier: DevicePairingRecovery.ProbeResult] = [:]
@@ -487,9 +488,9 @@ final class DeviceRegistry {
             let screenID = screen?.id
             let routeGeneration = screenID.map { USBInputController.shared.generation($0) }
             let screenSize = screen?.size
-            let (orientation, absoluteSize, returningToBLE) = lock.withLock {
-                () -> (RelativePointerScreenMatcher.Orientation?, CGSize?, Bool) in
-                guard let screen, let session, let routeGeneration else { return (nil, nil, false) }
+            let (orientation, absoluteSize, returningToBLE, curveVerification) = lock.withLock {
+                () -> (RelativePointerScreenMatcher.Orientation?, CGSize?, Bool, PointerCalibrationJobs.CurveVerification?) in
+                guard let screen, let session, let routeGeneration else { return (nil, nil, false, nil) }
                 let orientation = pointerOrientations[
                     Association(screen: screen.associationIdentity, host: host, session: session)]
                 let binding = screenSize.map { size in
@@ -499,7 +500,8 @@ final class DeviceRegistry {
                 }
                 let live = binding.map(calibrationJobs.usesAbsolute) == true
                 let returning = orientation != nil && binding.map(calibrationJobs.absoluteBeforeRouteChange) == true
-                return (orientation, live ? screenSize : nil, returning)
+                let verification = calibrationID.map { calibrationJobs.curveVerification(for: $0) }
+                return (orientation, live ? screenSize : nil, returning, verification)
             }
             if let reserved = calibrationCommitReservations[host],
                 reserved.input.session == session, reserved.screenID == screenID,
@@ -513,6 +515,7 @@ final class DeviceRegistry {
                 cached.input.session == session, cached.screenID == screenID,
                 cached.profileScreenID == calibrationID,
                 cached.profile.inspection == inspection,
+                cached.input.curveVerification === curveVerification,
                 cached.routeGeneration == routeGeneration,
                 cached.liveAbsoluteSize == absoluteSize,
                 cached.returningToBLE == returningToBLE,
@@ -529,7 +532,7 @@ final class DeviceRegistry {
                 liveAbsoluteSize: absoluteSize, returningToBLE: returningToBLE, inspection: inspection)
             let input = makeInput(
                 host: host, session: session, screen: screen, routeGeneration: routeGeneration,
-                profileScreenID: calibrationID, profile: profile)
+                profileScreenID: calibrationID, profile: profile, curveVerification: curveVerification)
             let cached = CachedInput(
                 input: input, screenID: screenID, profileScreenID: calibrationID,
                 screenObject: screen.map(ObjectIdentifier.init), routeGeneration: routeGeneration,
@@ -561,7 +564,7 @@ final class DeviceRegistry {
     /// provider once for each cached session/screen pair.
     private func makeInput(
         host: UUID, session: UUID?, screen: ScreenCaptureSession?, routeGeneration: UUID?, profileScreenID: String?,
-        profile: PointerProfile
+        profile: PointerProfile, curveVerification: PointerCalibrationJobs.CurveVerification?
     ) -> DeviceInput {
         let screenID = screen?.id
         let calibration = profile.calibration
@@ -582,6 +585,7 @@ final class DeviceRegistry {
             calibrationFilePresent: provenAbsoluteSize == nil && FileManager.default.fileExists(
                 atPath: RelativePointerCalibration.fileURL(host: host).path),
             calibrationRejected: rejected,
+            curveVerification: curveVerification,
             calibrationIsVerified: { [weak self] in
                 guard calibration != nil else { return true }
                 guard let self, let screenID, let session else { return false }
@@ -861,7 +865,9 @@ final class DeviceRegistry {
         guard let profileScreenID = cached.profileScreenID else {
             return rejected(strings.physicalIdentityUnresolved)
         }
-        let relativeMatched = lock.withLock { calibrationJobs.matchedRelative(binding) }
+        let relativeMatched = lock.withLock {
+            calibrationJobs.matchedRelative(binding, requiresSystemVerification: cached.profile.requiresSystemVerification)
+        }
         let absoluteReady = mode.probesAbsolute(relativeMatched: relativeMatched)
             && HIDPeripheral.shared.isReady(report: .absolutePointer, host: host, session: session)
         let reportReady = absoluteReady || HIDPeripheral.shared.isReady(report: .relativeMouse, host: host, session: session)
@@ -885,7 +891,6 @@ final class DeviceRegistry {
             guard calibrationJobs.begin(identity, retry: retry, mode: mode) else {
                 return (false, strings.calibrationRetryUnavailable)
             }
-            if mode == .rediscoveredRelative { input.requireCurveVerification() }
             calibrationStartFailures.clear(screenID: device.id)
             return (true, nil)
         }
@@ -1071,6 +1076,7 @@ final class DeviceRegistry {
                             try PointerModeCache.save(.absolute, udid: profileScreenID, system: cached.system)
                             self.calibrationJobs.recordAbsolute(binding)
                         }
+                        self.calibrationJobs.completeCurveVerification(for: profileScreenID)
                         self.inputs[host] = nil
                         self.calibrationCommitReservations[host] = nil
                     }
@@ -1766,6 +1772,7 @@ final class DeviceRegistry {
             return failed(interruptionFailure() ?? "waiting_for_pointer_subscription")
         }
         let probes = decision.probes(reports: subscribedReports, force: force)
+        evidence.probedAbsolute = probes.absolute
         log("pointer discovery for \(host): \(decision.rawValue)")
         if probes.absolute {
             var freshFrameUnavailable = false
@@ -2108,8 +2115,15 @@ final class DeviceRegistry {
                     pointerOrientations[association] = probeEvidence[host]?.orientations[ObjectIdentifier(screen)]
                     if let evidence = probeEvidence[host], let proof = evidence.binding {
                         let absolute = evidence.absoluteScreens.contains(ObjectIdentifier(screen))
-                        if absolute { calibrationJobs.recordAbsolute(proof) }
-                        else { calibrationJobs.recordRelative(proof) }
+                        if absolute {
+                            calibrationJobs.recordAbsolute(proof)
+                            if let udid = physicalIdentities[id] { calibrationJobs.completeCurveVerification(for: udid) }
+                        } else {
+                            // Block the old curve as soon as this association is published,
+                            // including the interval before the measurement job is admitted.
+                            calibrationJobs.recordRelative(proof, probedAbsolute: evidence.probedAbsolute,
+                                rediscoveredProfileID: intent == .rediscover ? physicalIdentities[id] : nil)
+                        }
                         if let udid = physicalIdentities[id], !calibrationJobs.isRunning(screenID: id) {
                             let system = USBInputController.shared.pointerSystem(for: screen, udid: udid)
                             guard !system.pending else { continue }

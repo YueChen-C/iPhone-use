@@ -9,7 +9,7 @@ final class DeviceInput {
     private var retired = false
     private var lastActivityUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var calibrationRejected: Bool
-    private var awaitingCurveVerification = false
+    let curveVerification: PointerCalibrationJobs.CurveVerification?
     var isRetired: Bool { lifecycleLock.withLock { retired } }
     var lastInputUptime: TimeInterval { lifecycleLock.withLock { lastActivityUptime } }
     var hasRejectedCalibration: Bool { lifecycleLock.withLock { calibrationRejected } }
@@ -25,15 +25,12 @@ final class DeviceInput {
         lifecycleLock.withLock { calibrationRejected = true }
     }
 
-    /// Explicit rediscovery only proved relative motion, not the accuracy of
-    /// the saved curve. A successful commit replaces this input. If interrupted,
-    /// require an explicit retry rather than reopening this input for clicks.
-    func requireCurveVerification() {
-        lifecycleLock.withLock { awaitingCurveVerification = calibration != nil }
+    private var awaitingCurveVerification: Bool {
+        calibration != nil && curveVerification?.isPending == true
     }
 
     private var curveUnavailable: Bool {
-        lifecycleLock.withLock { calibrationRejected || awaitingCurveVerification }
+        hasRejectedCalibration || awaitingCurveVerification
     }
 
     var isCurrentSession: Bool {
@@ -119,7 +116,7 @@ final class DeviceInput {
             "filePresent": calibrationFilePresent,
             "loaded": calibration != nil,
             "responseRejected": hasRejectedCalibration,
-            "awaitingCurveVerification": lifecycleLock.withLock { awaitingCurveVerification },
+            "awaitingCurveVerification": awaitingCurveVerification,
             "requiresSystemVerification": requiresSystemVerification,
             "sessionVerified": calibration == nil ? !needsCalibration : !curveUnavailable && calibrationIsVerified(),
             "mode": mode,
@@ -169,6 +166,7 @@ final class DeviceInput {
         physicalIdentityUnresolved: Bool = false,
         calibrationFilePresent: Bool? = nil,
         calibrationRejected: Bool = false,
+        curveVerification: PointerCalibrationJobs.CurveVerification? = nil,
         calibrationIsVerified: @escaping () -> Bool = { true },
         relativePointerOrientation: RelativePointerScreenMatcher.Orientation = .identity,
         screenSize: (() -> CGSize?)? = nil,
@@ -187,6 +185,7 @@ final class DeviceInput {
         self.physicalIdentityUnresolved = physicalIdentityUnresolved
         self.calibrationFilePresent = calibrationFilePresent ?? calibrationRequired
         self.calibrationRejected = calibrationRejected
+        self.curveVerification = curveVerification
         self.screenSize = screenSize
         self.inputIsAllowed = inputIsAllowed
         self.calibrationIsVerified = calibrationIsVerified

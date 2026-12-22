@@ -354,24 +354,88 @@ final class PointerModeCacheTests: XCTestCase {
         guard case .measuredRelative("verified") = result else { return XCTFail("Expected landing verification") }
     }
 
-    func testRediscoveredSameSystemBackupCannotServeClicksUntilVerified() throws {
+    func testRediscoveredSameSystemBackupStaysBlockedAcrossInputRebuildAndInterruptedRetry() throws {
         let profile = curve()
         try profile.saveVerified(directory: directory, system: original)
         try PointerModeCache.save(.absolute, udid: phone, system: original, directory: directory)
         let backup = DeviceRegistry.PointerProfile(host: profile.host, udid: phone, size: size,
             liveAbsoluteSize: nil, returningToBLE: false, inspection: .finished(original), directory: directory)
         XCTAssertFalse(backup.requiresSystemVerification)
-        let input = DeviceInput(host: profile.host, session: UUID(), calibration: backup.calibration,
-            screenSize: { self.size }, sleep: { _ in }, reportSender: { _, _ in XCTFail("Unexpected report") },
-            reportReadiness: { _, _, _ in true })
-        XCTAssertTrue(input.isPointerReady)
-        input.requireCurveVerification()
-        XCTAssertFalse(input.isPointerReady)
-        XCTAssertFalse(input.hasRejectedCalibration, "Waiting for proof is not a mismatch")
-        XCTAssertThrowsError(try input.tap(x: 0.3, y: 0.5))
-        XCTAssertNil(backup.admission(.automatic, input: input, size: size))
-        XCTAssertEqual((input.pointerStatus["calibration"] as? [String: Any])?["sessionVerified"] as? Bool, false)
+        let id = PointerCalibrationJobs.Identity(screenID: UUID().uuidString, host: profile.host, session: UUID())
+        let binding = PointerCalibrationJobs.MotionBinding(identity: id, capture: UUID(), routeGeneration: UUID(), size: size)
+        var jobs = PointerCalibrationJobs()
+        var reports: [[UInt8]] = []
+        func makeInput() -> DeviceInput {
+            DeviceInput(host: id.host, session: id.session, calibration: backup.calibration,
+                requiresSystemVerification: backup.requiresSystemVerification,
+                curveVerification: jobs.curveVerification(for: phone), screenSize: { self.size },
+                sleep: { _ in }, reportSender: { _, bytes in reports.append(bytes) }, reportReadiness: { _, _, _ in true })
+        }
+        func assertBlocked(_ input: DeviceInput) throws {
+            XCTAssertFalse(input.isPointerReady)
+            XCTAssertFalse(input.hasRejectedCalibration, "Waiting for proof is not a mismatch")
+            XCTAssertThrowsError(try input.tap(x: 0.3, y: 0.5))
+            XCTAssertNil(backup.admission(.automatic, input: input, size: size))
+            let status = try XCTUnwrap(input.pointerStatus["calibration"] as? [String: Any])
+            XCTAssertEqual(status["awaitingCurveVerification"] as? Bool, true)
+            XCTAssertEqual(status["sessionVerified"] as? Bool, false)
+            XCTAssertTrue(reports.isEmpty)
+        }
+
+        let existing = makeInput()
+        XCTAssertTrue(existing.isPointerReady)
+        jobs.recordRelative(binding, probedAbsolute: true, rediscoveredProfileID: phone)
+        try assertBlocked(existing)
+        XCTAssertFalse(jobs.curveVerification(for: other).isPending)
+        XCTAssertTrue(jobs.begin(id, retry: true, mode: .rediscoveredRelative))
+        let rebuilt = makeInput()
+        try assertBlocked(rebuilt)
+        jobs.finish(id, failure: "backend switched", userInterrupted: true)
+        XCTAssertFalse(jobs.begin(id, retry: false))
+        try assertBlocked(makeInput())
         XCTAssertEqual(PointerModeCache.load(udid: phone, directory: directory)?.mode, .absolute)
+
+        XCTAssertTrue(jobs.begin(id, retry: true))
+        jobs.completeCurveVerification(for: phone)
+        jobs.finish(id, failure: nil, reused: true)
+        try assertBlocked(rebuilt)
+        let verified = makeInput()
+        XCTAssertTrue(verified.isPointerReady)
+        XCTAssertTrue(reports.isEmpty)
+        try verified.tap(x: 0.3, y: 0.5)
+        XCTAssertEqual(reports.filter { $0.first == 1 }.count, 1)
+    }
+
+    func testManualRelativeMatchDuringInspectionCannotSkipAbsoluteCheckAfterUpgrade() throws {
+        let profile = curve()
+        try profile.saveVerified(directory: directory, system: original)
+        let record = try XCTUnwrap(PointerModeCache.load(udid: phone, directory: directory))
+        let id = PointerCalibrationJobs.Identity(screenID: phone, host: profile.host, session: UUID())
+        let binding = PointerCalibrationJobs.MotionBinding(identity: id, capture: UUID(), routeGeneration: UUID(), size: size)
+        let reports: Set<ReportID> = [.absolutePointer, .relativeMouse]
+        let upgraded = DeviceRegistry.PointerProfile(host: id.host, udid: phone, size: size,
+            liveAbsoluteSize: nil, returningToBLE: false, inspection: .finished(updated), directory: directory)
+        XCTAssertTrue(upgraded.requiresSystemVerification)
+
+        for inspection in [USBInputController.PointerSystem.checking, .finished(updated)] {
+            let decision = BluetoothMatchRetry.Intent.retry.probeDecision(cached:
+                PointerModeCache.decision(record: record, system: inspection.version, usableCurve: true))
+            let probes = decision.probes(reports: reports)
+            XCTAssertTrue(probes.relative)
+            XCTAssertEqual(probes.absolute, !inspection.pending)
+            var jobs = PointerCalibrationJobs()
+            jobs.recordRelative(binding, probedAbsolute: probes.absolute)
+            XCTAssertTrue(jobs.matchedRelative(binding), "Motion still proves ownership")
+            let matched = jobs.matchedRelative(binding, requiresSystemVerification: upgraded.requiresSystemVerification)
+            var absoluteChecks = probes.absolute ? 1 : 0
+            let result = try PointerCalibrationMode.automatic.measure(relativeMatched: matched,
+                verifyAbsolute: { absoluteChecks += 1; return true }, measureRelative: { "verified" })
+            XCTAssertEqual(absoluteChecks, 1)
+            switch result {
+            case .absolute: XCTAssertTrue(inspection.pending)
+            case .measuredRelative: XCTAssertFalse(inspection.pending)
+            }
+        }
     }
 
     func testForceRematchesOnlyAvailableChannelWithoutChangingAutomaticPolicy() throws {
