@@ -21,18 +21,16 @@ struct RelativePointerCalibration: Codable, Equatable {
     }
     let vectorModel: VectorModel?
 
-    /// Apple USB UDIDs use 40 hex digits, or 24 hex digits with an optional
-    /// separator after the first eight. Capture UUIDs are not phone identities.
+    /// Return the canonical USB UDID form used by DDI, profile filenames and
+    /// equality checks. Legacy files may contain lowercase or compact forms;
+    /// capture UUIDs are never accepted as physical identities.
+    static func canonicalScreenID(_ value: String?) -> String? {
+        guard let value else { return nil }
+        return NativeDDIInspection.canonicalUDID(value)
+    }
+
     static func isDeviceUDID(_ value: String?) -> Bool {
-        guard let value else { return false }
-        let bytes = Array(value.utf8)
-        let digits: [UInt8]
-        switch bytes.count {
-        case 24, 40: digits = bytes
-        case 25 where bytes[8] == 45: digits = Array(bytes.prefix(8) + bytes.suffix(16))
-        default: return false
-        }
-        return digits.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+        canonicalScreenID(value) != nil
     }
 
     init(

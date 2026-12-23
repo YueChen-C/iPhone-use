@@ -14,8 +14,33 @@ final class USBInputController {
     private var selectionRequests: [String: UUID] = [:]
     private var launchUSBUDID: String?
     private var refreshing: Set<String> = []
-    private var defaultInspections: [String: UUID] = [:]
-    private var inspectingDefault: [String: UUID] = [:]
+    private struct Inspection: Equatable {
+        let capture: UUID
+        let udid: String
+    }
+    enum PointerSystem: Equatable {
+        case checking
+        case finished(IOSSystemVersion?)
+
+        var pending: Bool { self == .checking }
+        var version: IOSSystemVersion? {
+            guard case .finished(let version) = self else { return nil }
+            return version
+        }
+    }
+    private var inspections: [String: (key: Inspection, system: PointerSystem)] = [:]
+
+    /// Read-only: status, matching and calibration must never start a USB inspection.
+    func pointerSystem(for screen: ScreenCaptureSession, udid: String?) -> PointerSystem {
+        guard let udid else { return .finished(nil) }
+        let key = Inspection(capture: screen.associationIdentity, udid: udid)
+        return lock.withLock {
+            // The screen can become visible just before captureDidChange starts
+            // the read. A missing result for this binding is not a failed read.
+            guard let current = inspections[screen.id], current.key == key else { return .checking }
+            return current.system
+        }
+    }
     private let transitionWork = DispatchGroup()
     private var stopped = false
     private var shutdownWork: DispatchGroup?
@@ -78,9 +103,13 @@ final class USBInputController {
     /// Even an in-flight explicit choice wins over a late version inspection.
     @discardableResult
     func applyDefault(physicalID: String, version: String) -> Bool {
+        applyDefault(physicalID: physicalID, version: version, inspection: nil)
+    }
+    private func applyDefault(physicalID: String, version: String, inspection: Inspection?) -> Bool {
         guard InputBackendKind.defaultForIOSVersion(version) == .usb else { return false }
         let changed = lock.withLock {
             guard !stopped, selectionRequests[physicalID] == nil,
+                  inspection == nil || inspections[physicalID]?.key == inspection,
                   entries[physicalID] == nil, selections[physicalID]?.backend != .usb else { return false }
             var state = selections[physicalID] ?? InputBackendSelection()
             let generation = state.begin(.usb)
@@ -103,8 +132,8 @@ final class USBInputController {
     func permitsBluetoothReconnect(_ id: String, requiresKnownBackend: Bool = false) -> Bool {
         lock.withLock {
             let explicit = selectionRequests[id] != nil
-            guard !stopped, inspectingDefault[id] == nil || explicit else { return false }
-            if requiresKnownBackend, !explicit, defaultInspections[id] == nil { return false }
+            guard !stopped, inspections[id]?.system.pending != true || explicit else { return false }
+            if requiresKnownBackend, !explicit, inspections[id] == nil { return false }
             return selections[id]?.permits(.ble) ?? true
         }
     }
@@ -170,6 +199,7 @@ final class USBInputController {
         guard let (generation, previous, transitionQueue) = admitted else {
             throw USBInputFailure(.staleSession, "USB selection cancelled or superseded; no replay")
         }
+        if backend == .ble { inspectSystemIfNeeded(device.screen) }
         if expectedGeneration == nil { bluetoothRouteChanged(device.id, false) }
         previous?.retire() // EOF interrupts a synchronous worker gesture too.
         DeviceRegistry.shared.cancelBackgroundMotion(for: device)
@@ -205,7 +235,9 @@ final class USBInputController {
         if let entry = input(device) { entry.validateCapture(); return }
         // Startup capture objects exist before physical/display identity is
         // confirmed. Wait without inspecting or latching a preparation failure.
-        guard ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen) else { return }
+        guard ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen),
+              let bound = USBPhysicalIdentity.shared.knownUDID(for: device.id) else { return }
+        if let profile = ScreenCaptureManager.shared.profileIdentity(for: device.screen), profile != bound { return }
         // Launch selection also needs preflight, without blocking a 30Hz UI tick
         // or launching duplicate inspections before the first one completes.
         let generation = lock.withLock { () -> UUID? in
@@ -254,34 +286,71 @@ final class USBInputController {
         for device in devices where selected(device.id) == .usb {
             refresh(device)
         }
-        // One read-only inspection per capture lifetime, off AppKit/video paths.
-        // This also applies in quiet mode, before any workbench is opened.
-        for screen in ScreenCaptureManager.shared.all {
-            guard USBPhysicalIdentity.shared.knownUDID(for: screen.id) != nil else { continue }
-            let inspect = lock.withLock { () -> Bool in
-                guard !stopped, selectionRequests[screen.id] == nil,
-                      defaultInspections[screen.id] != screen.associationIdentity else { return false }
-                defaultInspections[screen.id] = screen.associationIdentity
-                inspectingDefault[screen.id] = screen.associationIdentity
-                return true
+        // Share the backend inspection with pointer selection, including saved
+        // BLE routes and quiet mode. Explicit choices still win in applyDefault.
+        for screen in ScreenCaptureManager.shared.all { inspectSystemIfNeeded(screen) }
+    }
+
+    private func inspectSystemIfNeeded(_ screen: ScreenCaptureSession) {
+        let profileID = ScreenCaptureManager.shared.profileIdentity(for: screen)
+        let bound = USBPhysicalIdentity.shared.knownUDID(for: screen.id)
+        guard let udid = profileID ?? bound else { return }
+        let key = Inspection(capture: screen.associationIdentity, udid: udid)
+        let work = lock.withLock { () -> PointerSystem? in
+            guard !stopped, selections[screen.id]?.backend != .usb,
+                  selectionRequests[screen.id] == nil || profileID != nil else { return nil }
+            if let current = inspections[screen.id], current.key == key {
+                // A newly learned UUID binding can make the previously read
+                // version eligible for USB without another metadata inspection.
+                guard bound == udid, selectionRequests[screen.id] == nil, let version = current.system.version,
+                      InputBackendKind.defaultForIOSVersion(version.version) == .usb else { return nil }
+                inspections[screen.id] = (key, .checking)
+                return current.system
             }
-            guard inspect else { continue }
-            DispatchQueue.global(qos: .utility).async { [self] in
-                defer {
-                    let current = lock.withLock {
-                        guard inspectingDefault[screen.id] == screen.associationIdentity else { return false }
-                        inspectingDefault[screen.id] = nil
-                        return !stopped
-                    }
-                    if current { bluetoothRouteChanged(screen.id, false) }
+            inspections[screen.id] = (key, .checking)
+            return .checking
+        }
+        guard let work else { return }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let system = work.pending
+                ? try? USBBackendCompatibility.systemVersion(physicalID: profileID ?? screen.id)
+                : work.version
+            let eligible = system.map { InputBackendKind.defaultForIOSVersion($0.version) == .usb } == true
+            let waitingForBinding = eligible && USBPhysicalIdentity.shared.knownUDID(for: screen.id) == nil
+            // Publish completion only after the default decision. Otherwise a
+            // reconnect could wake BLE while the native identity read blocks.
+            defer {
+                let current = lock.withLock {
+                    guard !stopped, inspections[screen.id]?.key == key else { return false }
+                    inspections[screen.id] = (key, .finished(system))
+                    return true
                 }
-                guard let version = try? USBBackendCompatibility.version(physicalID: screen.id),
-                      ScreenCaptureManager.shared.isCurrent(screen),
-                      applyDefault(physicalID: screen.id, version: version),
-                      let device = DeviceRegistry.shared.all().first(where: { $0.screen === screen }) else { return }
-                log("Default input USB for iOS \(version): \(screen.id)")
-                refresh(device)
+                if current {
+                    // A binding notification could have raced the transition
+                    // from checking to finished. Reuse this read in that case.
+                    if waitingForBinding, USBPhysicalIdentity.shared.knownUDID(for: screen.id) == key.udid,
+                       let latest = ScreenCaptureManager.shared.all.first(where: {
+                           $0.id == screen.id && $0.associationIdentity == key.capture
+                       }) {
+                        inspectSystemIfNeeded(latest)
+                    }
+                    bluetoothRouteChanged(screen.id, false)
+                }
             }
+            // The serial is enough to read iOS metadata, not to select USB for
+            // an opaque capture. Resolve off the UI thread and recheck ownership
+            // and explicit choices after any native enumeration.
+            guard let system, eligible, !waitingForBinding,
+                  lock.withLock({ !stopped && inspections[screen.id]?.key == key && selectionRequests[screen.id] == nil }),
+                  USBPhysicalIdentity.shared.knownUDID(for: screen.id) == key.udid,
+                  USBPhysicalIdentity.shared.resolvedUDID(for: screen.id) == key.udid,
+                  let device = DeviceRegistry.shared.all().first(where: {
+                      $0.id == screen.id && $0.screen.associationIdentity == key.capture
+                  }), ScreenCaptureManager.shared.isCurrent(device.screen),
+                  (ScreenCaptureManager.shared.profileIdentity(for: device.screen) ?? key.udid) == key.udid,
+                  applyDefault(physicalID: screen.id, version: system.version, inspection: key) else { return }
+            log("Default input USB for iOS \(system.version): \(screen.id)")
+            refresh(device)
         }
     }
     func status(_ device: Device) -> [String: Any] {

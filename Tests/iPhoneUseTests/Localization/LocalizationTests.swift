@@ -139,6 +139,7 @@ final class LocalizationTests: XCTestCase {
         let enTools = MCPToolCatalog.tools(for: .en)
         let zhTools = MCPToolCatalog.tools(for: .zh)
         let required: Set<String> = [
+            "rediscover_pointer",
             "list_devices", "set_input_backend", "screenshot", "get_ax_tree", "ocr_screen", "tap_text", "move_pointer", "adjust_pointer", "click_pointer",
             "tap", "long_press", "swipe", "type_text", "press_key", "keyboard_sequence", "home", "power", "volume_up", "volume_down", "act",
             "list_apps", "get_foreground_app", "launch_app", "terminate_app",

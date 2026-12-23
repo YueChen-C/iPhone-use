@@ -43,9 +43,18 @@ final class USBPhysicalIdentity {
     private let lock = NSLock()
     private var bindings: [String: String] = [:]
     func bind(_ identity: String, to udid: String) { lock.withLock { bindings[identity] = udid } }
-    func udid(for identity: String) throws -> String { knownUDID(for: identity) ?? identity }
-    func resolvedUDID(for identity: String) -> String? { knownUDID(for: identity) }
-    func knownUDID(for identity: String) -> String? { lock.withLock { bindings[identity] ?? identity } }
+    func udid(for identity: String) throws -> String {
+        guard let udid = knownUDID(for: identity) else { throw AXDTX.Failure("unbound capture UUID") }
+        return udid
+    }
+    let resolutionPause = InputPause()
+    func resolvedUDID(for identity: String) -> String? {
+        if UUID(uuidString: identity) != nil { resolutionPause.pause() }
+        return knownUDID(for: identity)
+    }
+    func knownUDID(for identity: String) -> String? {
+        lock.withLock { bindings[identity] ?? (UUID(uuidString: identity) == nil ? identity : nil) }
+    }
     func invalidate() {}
     @discardableResult func learn(identity: String, udid: String) -> Bool { false }
 }
@@ -55,13 +64,20 @@ final class USBPhysicalIdentity {
 enum DDIReviewRequest { case productVersion(String) }
 struct DDIReviewResult { let json: String }
 struct DDIReviewClient {
+    private static let lock = NSLock()
+    private static var reads: [String: Int] = [:]
+    static let metadataPause = InputPause()
+    static func inspections(_ id: String) -> Int { lock.withLock { reads[id, default: 0] } }
     init(executable: URL) {}
     func run(_ request: DDIReviewRequest) throws -> DDIReviewResult {
         let versions = ["target": "26.5", "usb-release-failure": "26.5", "without-buttons": "26.5",
+                        "00008101-0018242C3400001F": "26.5", "00008101-0018242C34000020": "26.5",
                         "button-release-failure": "26.5", "00008101-0018242C3400001E": "26.5", "ios15": "15.4", "ios16": "16.7.12",
                         "ios17": "17.0", "unknown-version": "unknown"]
         let id: String
         switch request { case .productVersion(let value): id = value }
+        Self.lock.withLock { Self.reads[id, default: 0] += 1 }
+        if id == "00008101-0018242C3400001E" { Self.metadataPause.pause() }
         guard let version = versions[id] else { throw AXDTX.Failure("fixture inspection unavailable") }
         let data = try JSONSerialization.data(withJSONObject: ["productVersion": version])
         return DDIReviewResult(json: String(decoding: data, as: UTF8.self))
@@ -73,8 +89,13 @@ struct DeviceError: Error, CustomStringConvertible {
 }
 final class ScreenCaptureSession {
     fileprivate(set) var id = ""
+    let pinnedUDID: String?
+    init(pinnedUDID: String? = nil) { self.pinnedUDID = pinnedUDID }
+    let sourceInstanceID = UUID()
+    let captureRun: UInt64 = 1
     let associationIdentity = UUID()
     let size: CGSize? = .init(width: 1170, height: 2532)
+    var expectedSize: CGSize? { size }
 }
 struct Device {
     let id: String
@@ -92,6 +113,9 @@ final class ScreenCaptureManager {
     private var unverified: Set<String> = []
     var all: [ScreenCaptureSession] { lock.withLock { Array(screens.values) } }
     func register(_ screen: ScreenCaptureSession) { lock.withLock { screens[screen.id] = screen } }
+    func profileIdentity(for screen: ScreenCaptureSession) -> String? {
+        screen.pinnedUDID ?? NativeDDIInspection.canonicalUDID(screen.id)
+    }
     func isCurrent(_ screen: ScreenCaptureSession) -> Bool {
         lock.withLock { screens[screen.id] === screen }
     }
@@ -147,16 +171,25 @@ final class HIDPeripheral {
             connections.removePending(at: next.index)
         }
     }
-    func waitForInputDrain(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> Bool {
+    func waitForInputDrainBoundary(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> TimeInterval? {
+        guard timeout.isFinite, timeout >= 0 else { return nil }
         let deadline = ProcessInfo.processInfo.systemUptime + min(timeout, 0.1)
         repeat {
-            if lock.withLock({ () -> Bool in
+            let drainedAt = lock.withLock { () -> TimeInterval? in
                 drain()
-                return !connections.pending.contains { $0.host == host && $0.session == session && $0.channel.isInput }
-            }) { return true }
+                guard !connections.pending.contains(where: {
+                    $0.host == host && $0.session == session && $0.channel.isInput
+                }) else { return nil }
+                return ProcessInfo.processInfo.systemUptime
+            }
+            if let drainedAt { return drainedAt }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             Thread.sleep(forTimeInterval: 0.001)
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        return false
+        } while true
+        return nil
+    }
+    func waitForInputDrain(host: UUID, session: UUID?, timeout: TimeInterval = 1) -> Bool {
+        waitForInputDrainBoundary(host: host, session: session, timeout: timeout) != nil
     }
     func reports(_ host: UUID) -> [(ReportID, Data)] {
         lock.withLock { accepted.filter { $0.0 == host }.map { ($0.1, $0.2) } }

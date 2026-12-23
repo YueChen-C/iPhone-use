@@ -81,7 +81,7 @@ enum ControlAPI {
                 return AXTreeEndpoint.response(request,
                     resolve: { try DeviceRegistry.shared.find($0).id }, capture: axCapture)
             case ("POST", "/match"):
-                return match(body)
+                return try match(body, deviceQuery: deviceQuery)
             case ("POST", "/pair"):
                 return try pair(body, deviceQuery: deviceQuery)
             case ("POST", "/calibration/reload"):
@@ -91,11 +91,9 @@ enum ControlAPI {
                 let devices =
                     try deviceQuery.map { [try DeviceRegistry.shared.find($0)] }
                     ?? DeviceRegistry.shared.all()
-                for device in devices {
-                    DeviceRegistry.shared.automaticallyCalibrate(
-                        device, retry: true, verifyOnly: (body["verifyOnly"] as? Bool) ?? false)
-                }
-                return status()
+                let calibrationStart = DeviceRegistry.shared.startCalibration(
+                    devices: devices, retry: true, verifyOnly: (body["verifyOnly"] as? Bool) ?? false)
+                return calibrationAutoResponse(calibrationStart, status: status())
             case ("GET", "/ocr"), ("POST", "/ocr"):
                 var options: [String: Any] = request.query
                 if let raw = request.query["maxEdge"] {
@@ -148,6 +146,9 @@ enum ControlAPI {
                           "mayHaveExecuted": error.inputDispatched, "replayAllowed": false], status: 409)
         } catch let error as USBInputFailure {
             return .json(error.json, status: error.httpStatus)
+        } catch DeviceInput.InputError.physicalIdentityUnresolved {
+            return .json(["error": StringsAPI.current.physicalIdentityUnresolved,
+                          "code": "physical_identity_unresolved"], status: 503)
         } catch DeviceInput.InputError.pointerBusy {
             return .error("\(DeviceInput.InputError.pointerBusy)", status: 409)
         } catch {
@@ -214,6 +215,16 @@ enum ControlAPI {
         (body["device"] as? String) ?? (body["device_id"] as? String) ?? query["device"] ?? query["device_id"]
     }
 
+    static func calibrationAutoResponse(
+        _ calibrationStart: [[String: String]], status currentStatus: HTTPResponse
+    ) -> HTTPResponse {
+        guard let payload = try? JSONSerialization.jsonObject(with: currentStatus.body) as? [String: Any]
+        else { return currentStatus }
+        var response = payload
+        response["calibrationStart"] = calibrationStart
+        return .json(response, status: currentStatus.status)
+    }
+
     /// The viewer follows the app's language unless ?lang=zh|en pins one. Invalid
     /// values fall back to the current language rather than 404-ing the page.
     private static func viewerLanguage(_ query: [String: String]) -> AppLanguage {
@@ -249,11 +260,11 @@ enum ControlAPI {
     }
 
     private static func deviceList() -> HTTPResponse {
-        .json(["capture": captureStatus(), "devices": DeviceRegistry.shared.all().map(\.json)])
+        .json(["capture": captureStatus(), "devices": DeviceRegistry.shared.all().map(\.json),
+               "supportsPointerRediscovery": true])
     }
 
-    /// Nominal acquisition UIDs can differ from independently verified physical
-    /// USB identities. Expose both while identity checks are pending or fail too.
+    /// Report capture keys and whether a physical calibration identity is ready.
     private static func captureStatus() -> [String: Any] {
         let manager = ScreenCaptureManager.shared
         return [
@@ -268,6 +279,7 @@ enum ControlAPI {
                     "identityVerified": manager.identityVerified(for: screen),
                     "displayIdentityConfirmed": screen.displayIdentityConfirmed,
                     "permitsPointerAssociation": manager.permitsPointerAssociation(for: screen),
+                    "profileIdentityResolved": DeviceRegistry.shared.profileIdentity(for: screen) != nil,
                 ]
                 if let error = screen.captureError {
                     info["captureError"] = error
@@ -277,15 +289,50 @@ enum ControlAPI {
         ]
     }
 
-    private static func match(_ body: [String: Any]) -> HTTPResponse {
-        let found = DeviceRegistry.shared.match(
-            force: (body["force"] as? Bool) ?? false, probe: (body["probe"] as? Bool) ?? false)
-        return .json([
+    static func match(_ body: [String: Any], deviceQuery: String?,
+                      rediscover: (String?) throws -> HTTPResponse = rediscoverPointer) throws -> HTTPResponse {
+        if let option = body["rediscover"] {
+            guard TextEntry.isBoolean(option) else { return .error("rediscover must be a boolean") }
+            if option as? Bool == true {
+                guard ["device", "device_id"].allSatisfy({ body[$0] == nil || body[$0] is String }),
+                      deviceQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
+                else { return .error("device must be a non-empty string") }
+                return try rediscover(deviceQuery)
+            }
+        }
+        let probe = (body["probe"] as? Bool) ?? false
+        let found = DeviceRegistry.shared.match(force: (body["force"] as? Bool) ?? false, probe: probe)
+        return matchResponse(found, probe: probe)
+    }
+
+    private static func rediscoverPointer(_ selector: String?) throws -> HTTPResponse {
+        let registry = DeviceRegistry.shared
+        let device = try registry.find(selector)
+        // A stale ID or ambiguous name/prefix must not move another phone.
+        if let selector, device.id.caseInsensitiveCompare(selector) != .orderedSame {
+            return .error("rediscover requires the full device ID")
+        }
+        let result = try registry.rediscoverPointer(for: device)
+        return matchResponse([device.id: result.host], probe: true,
+            calibration: result.admission.response(screenID: device.id))
+    }
+
+    private static func matchResponse(_ found: [String: UUID], probe: Bool,
+                                      calibration: [String: String]? = nil) -> HTTPResponse {
+        var matching = DeviceRegistry.shared.matchDiagnostics(found: found, probeRequested: probe)
+        if calibration != nil {
+            matching["rediscover"] = true
+            matching["probeStage"] = "motion_verified"
+        }
+        var response: [String: Any] = [
             "capture": captureStatus(),
             "matched": found.mapValues(\.uuidString),
+            "matching": matching,
             "devices": DeviceRegistry.shared.all().map(\.json),
             "unmatchedHosts": DeviceRegistry.shared.unmatchedHosts().map(\.uuidString),
-        ])
+        ]
+        if let calibration { response["calibrationStart"] = [calibration] }
+        return .json(response)
     }
 
     private static func pair(_ body: [String: Any], deviceQuery: String?) throws -> HTTPResponse {
@@ -347,6 +394,7 @@ enum ControlAPI {
         let input = try DeviceRegistry.shared.input(for: device)
         guard input.isPointerReady else {
             input.invalidatePointerEstimate(preservingBackgroundMotion: true)
+            if input.physicalIdentityUnresolved { throw DeviceInput.InputError.physicalIdentityUnresolved }
             throw DeviceError(StringsAPI.current.pointerNotReady)
         }
         DeviceRegistry.shared.cancelBackgroundMotion(for: device)
@@ -402,6 +450,7 @@ enum ControlAPI {
             // Keep readiness ahead of parameter parsing. API callers may have no window
             // polling readiness, and a lost subscription or screen change invalidates origin.
             input.invalidatePointerEstimate(preservingBackgroundMotion: true)
+            if input.physicalIdentityUnresolved { throw DeviceInput.InputError.physicalIdentityUnresolved }
             return .error(StringsAPI.current.pointerNotReady, status: 503)
         }
         DeviceRegistry.shared.cancelBackgroundMotion(for: device)

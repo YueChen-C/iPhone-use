@@ -68,9 +68,14 @@ final class CaptureIdentityVerifierTests: XCTestCase {
         for language in [AppLanguage.zh, .en] {
             let pending = ScreenCaptureIdentityState.pending.unconfirmedMessage(language: language)
             XCTAssertNotEqual(ScreenCaptureIdentityState.unavailable.unconfirmedMessage(language: language), pending)
-            XCTAssertNotEqual(ScreenCaptureIdentityState.failed.unconfirmedMessage(language: language), pending)
-            XCTAssertEqual(ScreenCaptureIdentityState.partiallyVerified.unconfirmedMessage(language: language),
-                           ScreenCaptureIdentityState.failed.unconfirmedMessage(language: language))
+            let failed = ScreenCaptureIdentityState.failed.unconfirmedMessage(language: language)
+            let partiallyVerified = ScreenCaptureIdentityState.partiallyVerified.unconfirmedMessage(language: language)
+            let unavailable = ScreenCaptureIdentityState.unavailable.unconfirmedMessage(language: language)
+            XCTAssertNotEqual(failed, pending)
+            XCTAssertNotEqual(partiallyVerified, pending)
+            XCTAssertNotEqual(failed, partiallyVerified)
+            XCTAssertNotEqual(failed, unavailable)
+            XCTAssertNotEqual(partiallyVerified, unavailable)
         }
     }
 

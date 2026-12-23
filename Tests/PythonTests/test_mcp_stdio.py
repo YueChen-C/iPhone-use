@@ -31,7 +31,10 @@ class MockApp(BaseHTTPRequestHandler):
             self.server.events.append(("GET", self.path))
         if self.path == "/devices":
             self.server.devices_requested.set()
-            self.send(200, json.dumps({"devices": self.server.devices}).encode())
+            listing = {"devices": self.server.devices}
+            if self.server.supports_rediscovery:
+                listing["supportsPointerRediscovery"] = True
+            self.send(200, json.dumps(listing).encode())
         elif self.path == "/config":
             self.send(200, json.dumps({"language": self.server.language}).encode())
         elif self.path.startswith("/screenshot?"):
@@ -52,6 +55,11 @@ class MockApp(BaseHTTPRequestHandler):
         self.server.events.append(("POST", self.path, body))
         if self.server.before_post:
             self.server.before_post(body)
+        if self.path == "/match" and not self.server.fail_actions:
+            self.send(200, json.dumps({"matched": {body["device"]: "host-2"},
+                                       "matching": {"phase": "matched", "rediscover": True},
+                                       "calibrationStart": [{"screen": body["device"], "state": "started"}]}).encode())
+            return
         if self.path == "/launch_app":
             if self.server.fail_actions:
                 self.send(503, json.dumps({"error": "launch result is unknown", "device": body["device"],
@@ -99,6 +107,7 @@ class MCPStdioTests(unittest.TestCase):
         self.server.events = []
         self.server.stability_events = []
         self.server.fail_actions = False
+        self.server.supports_rediscovery = False
         self.server.act_failure = None
         self.server.language = "en"
         self.server.devices = [{"id": "phone-1", "name": "First", "bluetooth": True}]
@@ -234,7 +243,7 @@ class MCPStdioTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=15,
             )
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertIn("24 tools", process.stdout)
+        self.assertIn("25 tools", process.stdout)
         # The checker's initialize fetches /config; tools/list reuses the value.
         self.assertEqual(self.server.events, [("GET", "/config")])
 
@@ -251,6 +260,33 @@ class MCPStdioTests(unittest.TestCase):
         self.assertTrue(failed["isError"])
         self.assertEqual([event[1] for event in self.server.events if event[0] == "POST"], ["/power"])
         self.assertFalse(any(event[1].startswith("/screenshot") for event in self.server.events))
+
+    def test_rediscover_pointer_never_calls_global_match_on_legacy_app(self):
+        result = self.exchange([("rediscover_pointer", {"device": "phone-1"})])[0]
+        self.assertTrue(result["isError"])
+        self.assertEqual(self.server.events, [("GET", "/config"), ("GET", "/devices")])
+
+    def test_rediscover_pointer_targets_one_phone_and_returns_result_without_replay(self):
+        self.server.supports_rediscovery = True
+        self.server.devices.append({"id": "phone-2", "name": "Second", "bluetooth": True})
+        result = self.exchange([("rediscover_pointer", {"device_id": "Second"})])[0]
+        self.assertNotIn("isError", result)
+        payload = json.loads(result["content"][0]["text"])
+        self.assertTrue(payload["matching"]["rediscover"])
+        self.assertEqual(payload["calibrationStart"], [{"screen": "phone-2", "state": "started"}])
+        expected = [("GET", "/config"), ("GET", "/devices"),
+                    ("POST", "/match", {"rediscover": True, "device": "phone-2"})]
+        self.assertEqual(self.server.events, expected)
+        self.server.events.clear()
+        self.server.fail_actions = True
+        failed = self.exchange([("rediscover_pointer", {"device": "phone-2"})])[0]
+        self.assertTrue(failed["isError"])
+        self.assertEqual(self.server.events, expected)
+        self.assertEqual(self.server.stability_events, [])
+        self.server.events.clear()
+        ambiguous = self.exchange([("rediscover_pointer", {})])[0]
+        self.assertTrue(ambiguous["isError"])
+        self.assertFalse(any(event[0] == "POST" for event in self.server.events))
 
     def test_backend_selection_posts_exact_route_without_input_or_replay(self):
         results = self.exchange([
@@ -682,7 +718,7 @@ class MCPStdioTests(unittest.TestCase):
         self.assertIn("控制真实 iPhone", replies[0]["result"]["instructions"])
         tools = replies[1]["result"]["tools"]
         # Tool and parameter names are the client contract and stay English.
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 25)
         backend = next(tool for tool in tools if tool["name"] == "set_input_backend")
         self.assertEqual(backend["inputSchema"]["required"], ["backend"])
         self.assertEqual(backend["inputSchema"]["properties"]["backend"]["enum"], ["ble", "usb"])

@@ -5,12 +5,104 @@ import XCTest
 @testable import iPhoneUse
 
 final class ScreenCaptureFrameStoreTests: XCTestCase {
+    private final class ProbeScreen: CaptureProbeScreen {
+        var captureRun: UInt64 = 1
+        let frames = ScreenCaptureFrameStore()
+
+        func observationFrame() -> ScreenCaptureFrameStore.Snapshot? { frames.snapshot() }
+    }
+
     private func buffer(width: Int = 8, height: Int = 6) throws -> CVPixelBuffer {
         var value: CVPixelBuffer?
         let result = CVPixelBufferCreate(
             kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &value)
         XCTAssertEqual(result, kCVReturnSuccess)
         return try XCTUnwrap(value)
+    }
+
+    func testProbeFreshnessRejectsRepeatedOldAndFutureFrames() {
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 4, after: 4, receivedAt: 10, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 3, after: 4, receivedAt: 10, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 5, after: 4, receivedAt: 8, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(sequence: 5, after: 4, receivedAt: 11, now: 10))
+        XCTAssertFalse(CaptureFrameFreshness.isUsable(
+            sequence: 5, after: 4, receivedAt: 10, now: 10, afterReceivedAt: 10))
+        XCTAssertTrue(CaptureFrameFreshness.isUsable(
+            sequence: 5, after: 4, receivedAt: 10.1, now: 10.2, afterReceivedAt: 10))
+        XCTAssertTrue(CaptureFrameFreshness.isUsable(sequence: 5, after: 4, receivedAt: 9.5, now: 10))
+    }
+
+    func testProbeBatchRetainsEarlyFrameInEitherScreenOrder() throws {
+        let pixel = try buffer()
+        for slowFirst in [true, false] {
+            let slow = ProbeScreen(), fast = ProbeScreen()
+            let screens = slowFirst ? [slow, fast] : [fast, slow]
+            let runs = Dictionary(uniqueKeysWithValues: screens.map { (ObjectIdentifier($0), $0.captureRun) })
+            var cursors: [ObjectIdentifier: UInt64] = [:]
+            var time = 0.0
+            let batch = try XCTUnwrap(DeviceRegistry.freshProbeThumbnails(
+                screens, lastSequences: &cursors, expectedCaptureRuns: runs, afterReceivedAt: 0,
+                width: 4, height: 3, fullResolutionScreen: ObjectIdentifier(fast), now: { time },
+                sleep: { interval in
+                    let previous = time
+                    time += interval
+                    for arrival in [0.1, 0.4] where previous < arrival && time >= arrival {
+                        fast.frames.publish(pixel, receivedAt: arrival)
+                    }
+                    if previous < 0.5 && time >= 0.5 { slow.frames.publish(pixel, receivedAt: 0.5) }
+                }))
+            XCTAssertEqual(batch.map { $0.receivedAt }, slowFirst ? [0.5, 0.1] : [0.1, 0.5])
+            XCTAssertEqual(batch[slowFirst ? 1 : 0].fullResolutionPixels?.count, 8 * 6)
+            XCTAssertNil(batch[slowFirst ? 0 : 1].fullResolutionPixels)
+            XCTAssertEqual(fast.frames.snapshot()?.sequence, 2)
+            XCTAssertEqual(cursors, [ObjectIdentifier(slow): 1, ObjectIdentifier(fast): 1])
+            XCTAssertEqual(time, 0.5, accuracy: 0.011)
+        }
+    }
+
+    func testProbeBatchUsesFrameArrivalWhenPollWakesAfterDeadline() throws {
+        let pixel = try buffer()
+        let budget = CaptureFrameFreshness.probeWaitBudget
+        for arrival in [budget, budget + 0.001] {
+            let screen = ProbeScreen()
+            let key = ObjectIdentifier(screen)
+            var cursors: [ObjectIdentifier: UInt64] = [:]
+            var time = 0.0
+            let batch = DeviceRegistry.freshProbeThumbnails(
+                [screen], lastSequences: &cursors, expectedCaptureRuns: [key: screen.captureRun],
+                afterReceivedAt: 0, width: 4, height: 3, now: { time }, sleep: { _ in
+                    time = budget + 0.01
+                    screen.frames.publish(pixel, receivedAt: arrival)
+                })
+            XCTAssertEqual(batch?.first?.receivedAt, arrival == budget ? budget : nil)
+            XCTAssertEqual(cursors[key], arrival == budget ? 1 : nil)
+        }
+    }
+
+    func testProbeBatchTimeoutAndRestartDiscardAllCursors() throws {
+        let pixel = try buffer()
+        for restart in [false, true] {
+            let fast = ProbeScreen(), slow = ProbeScreen()
+            let screens = [fast, slow]
+            let runs = Dictionary(uniqueKeysWithValues: screens.map { (ObjectIdentifier($0), $0.captureRun) })
+            fast.frames.publish(pixel, receivedAt: 0.01)
+            slow.frames.publish(pixel, receivedAt: 0)
+            let initial = [ObjectIdentifier(slow): UInt64(1)]
+            var cursors = initial
+            var time = 0.01
+            let result = DeviceRegistry.freshProbeThumbnails(
+                screens, lastSequences: &cursors, expectedCaptureRuns: runs, afterReceivedAt: 0,
+                width: 4, height: 3, now: { time }, sleep: { interval in
+                    time += interval
+                    if restart {
+                        fast.captureRun += 1
+                        slow.frames.publish(pixel, receivedAt: time)
+                    }
+                })
+            XCTAssertNil(result)
+            XCTAssertEqual(cursors, initial)
+            XCTAssertEqual(time - 0.01, restart ? 0.01 : CaptureFrameFreshness.probeWaitBudget, accuracy: 0.0001)
+        }
     }
 
     func testExpectedPhysicalDimensionsRejectCrossRoutedFramesBeforeEncoding() throws {
