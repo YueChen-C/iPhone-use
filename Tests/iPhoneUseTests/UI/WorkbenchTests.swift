@@ -1075,6 +1075,57 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertTrue(buttons.contains { $0.retainsSelection && $0.toolTip?.hasPrefix("a\n") == true })
     }
 
+    func testSendButtonTriggersAcrossItsWholePaintedBounds() throws {
+        _ = NSApplication.shared
+        let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 850), preview: true)
+        let window = NSWindow(
+            contentRect: root.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        window.orderFront(nil)
+        root.loadPreview([WorkbenchDevice(id: "a", name: "Phone", connected: true, backend: .ble, status: "sample")])
+        renderLayout(root)
+        let send = try XCTUnwrap(descendants(root).compactMap { $0 as? WorkbenchActionButton }.first {
+            $0.appearanceStyle == .solid && $0.symbolName == "arrow.right"
+        })
+        send.isEnabled = true
+        var calls = 0
+        send.invoke = { calls += 1 }
+        func mouse(_ type: NSEvent.EventType, at point: NSPoint, number: Int) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: send.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: number, clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1)!
+        }
+        func drainQueue() {
+            while let event = NSApp.nextEvent(
+                matching: .any, until: nil, inMode: .default, dequeue: true)
+            { _ = event }
+        }
+        let w = send.bounds.width
+        let h = send.bounds.height
+        let points = [
+            NSPoint(x: 4, y: h / 2), NSPoint(x: w - 4, y: h / 2),
+            NSPoint(x: w / 2, y: 4), NSPoint(x: w / 2, y: h - 4),
+            NSPoint(x: w / 4, y: h / 2), NSPoint(x: w * 3 / 4, y: h / 2),
+        ]
+        for point in points {
+            drainQueue()
+            NSApp.postEvent(mouse(.leftMouseUp, at: point, number: 2), atStart: false)
+            send.mouseDown(with: mouse(.leftMouseDown, at: point, number: 1))
+        }
+        XCTAssertEqual(calls, points.count, "Every painted part of the send button must trigger it")
+        XCTAssertFalse(send.isHighlighted)
+
+        drainQueue()
+        let outside = NSPoint(x: -20, y: h / 2)
+        NSApp.postEvent(mouse(.leftMouseDragged, at: outside, number: 2), atStart: false)
+        NSApp.postEvent(mouse(.leftMouseUp, at: outside, number: 3), atStart: false)
+        send.mouseDown(with: mouse(.leftMouseDown, at: NSPoint(x: w / 2, y: h / 2), number: 1))
+        XCTAssertEqual(calls, points.count, "Releasing outside the button cancels the press")
+        XCTAssertFalse(send.isHighlighted)
+    }
+
     func testExactProductTypeSelectsSEAnd12FramesWithoutNicknameOrResolutionGuessing() {
         XCTAssertEqual(WorkbenchPhoneModel.resolve(productType: "iPhone12,8"), .classicHome)
         XCTAssertEqual(WorkbenchPhoneModel.resolve(productType: "iPhone14,6"), .classicHome)

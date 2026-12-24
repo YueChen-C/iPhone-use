@@ -1375,7 +1375,6 @@ private final class WorkbenchPhoneCard: WorkbenchSurface {
             action.appearanceStyle = .plain
             action.font = .systemFont(ofSize: 10)
             action.alignment = .left
-            action.centersTitleVertically = true
         }
         screenshot.symbolName = "camera"
         independent.symbolName = "arrow.up.forward.square"

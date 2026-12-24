@@ -68,7 +68,6 @@ class WorkbenchActionButton: NSButton {
     var appearanceStyle: Appearance = .system { didSet { needsDisplay = true } }
     var symbolName: String? { didSet { needsDisplay = true } }
     var drawsDisabledAsReady = false { didSet { needsDisplay = true } }
-    var centersTitleVertically = false { didSet { needsDisplay = true } }
     var badge = "" { didSet { needsDisplay = true } }
     /// Only actual selection controls may retain .on; commands are always momentary.
     var retainsSelection = false
@@ -97,6 +96,29 @@ class WorkbenchActionButton: NSButton {
         super.highlight(flag)
         // Custom drawing must repaint on release, even when the handler opens a panel.
         needsDisplay = true
+    }
+    /// The custom-drawn button fills its whole frame, but NSButtonCell only tracks
+    /// the title/icon rect. Track the full bounds here so every painted pixel presses it.
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        highlight(true)
+        var inside = true
+        while let next = window?.nextEvent(
+            matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
+            inMode: .eventTracking, dequeue: true)
+        {
+            let isInside = bounds.contains(convert(next.locationInWindow, from: nil))
+            if next.type == .leftMouseUp {
+                highlight(false)
+                if isInside { activate() }
+                return
+            }
+            if isInside != inside {
+                inside = isInside
+                highlight(isInside)
+            }
+        }
+        highlight(false)
     }
     var showsSelection: Bool { retainsSelection && state == .on }
     /// The same content metric used by drawing, exposed for localized layout checks.
@@ -180,7 +202,8 @@ class WorkbenchActionButton: NSButton {
                 color: foreground)
         }
         let textX = x + (symbolName == nil ? 0 : iconSize + 8)
-        let titleY = (bounds.height - (centersTitleVertically ? titleSize.height : 17)) / 2
+        // NSString draws from the top of its rect; center the measured line box.
+        let titleY = (bounds.height - titleSize.height) / 2
         WorkbenchTheme.text(
             title,
             in: NSRect(
