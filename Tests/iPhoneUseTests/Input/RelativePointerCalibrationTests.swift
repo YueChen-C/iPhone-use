@@ -643,6 +643,28 @@ final class RelativePointerCalibrationTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 2)
     }
 
+    func testOpaqueCaptureReusesLegacyUSBProfileAcrossBluetoothPairings() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let capture = UUID().uuidString
+        let source = UUID()
+        let serial = String(repeating: "abcdef01", count: 5)
+        let proof = try XCTUnwrap(CaptureCalibrationIdentity(
+            captureID: capture, verifiedUDID: serial, source: source, run: 1))
+        let key = try XCTUnwrap(proof.resolved(source: source, run: 1))
+        XCTAssertEqual(key, serial.uppercased())
+
+        let measured = profile(screenID: key)
+        try measured.saveVerified(directory: directory)
+        let newHost = UUID()
+        let restored = try XCTUnwrap(RelativePointerCalibration.loadMatchingScreen(
+            host: newHost, screenSize: nil, screenID: serial, directory: directory))
+        XCTAssertEqual(restored.host, newHost)
+        XCTAssertEqual(restored.distances, measured.distances)
+        XCTAssertNil(RelativePointerCalibration.loadMatchingScreen(
+            host: newHost, screenSize: nil, screenID: capture, directory: directory))
+    }
+
     func testOnlyPhoneUDIDsCanOwnPersistedCurves() throws {
         for id in [
             "00008030-001A690E2EC3802E", "00008030001A690E2EC3802E",
