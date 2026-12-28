@@ -353,7 +353,7 @@ final class ControlConnectionOverlay: NSView {
 
     @objc private func onEnableUSBClicked() {
         if setup?.canCancel == true { onCancelUSBSetup?(); return }
-        guard usbPresentation?.offersUSBSetup == true, setup?.isWorking != true else { return }
+        guard usbPresentation?.offersUSBSetup == true, setup?.allowsImageRetry != false else { return }
         onEnableUSB?()
     }
 
@@ -515,8 +515,7 @@ final class ControlConnectionOverlay: NSView {
         let working = setup?.isWorking == true
         let cancellable = setup?.canCancel == true
         setupButton.title = cancellable ? StringsUSBSetup.current.cancel : StringsUSBSetup.current.enable
-        setupButton.isHidden = !cancellable && (!presentation.offersUSBSetup || working
-            || setup == .connectionFailed)
+        setupButton.isHidden = !cancellable && (!presentation.offersUSBSetup || setup?.allowsImageRetry == false)
         setupButton.isEnabled = cancellable || !working
         setupProgress.isHidden = !showingSetup || (!working && setup != .complete)
         viewOnlyButton.isEnabled = !working

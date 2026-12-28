@@ -206,6 +206,7 @@ struct WorkbenchHardwareIdentity: Decodable, Equatable {
             "iPhone14,6": "iPhone SE (3rd gen)", "iPhone13,1": "iPhone 12 mini",
             "iPhone13,2": "iPhone 12", "iPhone13,3": "iPhone 12 Pro",
             "iPhone13,4": "iPhone 12 Pro Max",
+            "iPhone19,4": "iPhone Duo",
         ]
         return known[productType] ?? productType
     }

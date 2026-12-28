@@ -490,7 +490,11 @@ final class ControlWindowController: NSWindowController, NSWindowDelegate {
                 case .success(let target): self.installDDI(target, executable: executable, device: device, generation: generation)
                 case .failure(let error):
                     log("DDI preparation failed: \(error)")
-                    self.content.updateUSBSetup(error is CancellationError ? .cancelled : .failed)
+                    if let mismatch = error as? DDIBundlePreflight.UnsupportedProduct {
+                        self.content.updateUSBSetup(.unsupportedProduct(build: mismatch.build, productType: mismatch.productType))
+                    } else {
+                        self.content.updateUSBSetup(error is CancellationError ? .cancelled : .failed)
+                    }
                 }
             }
         }

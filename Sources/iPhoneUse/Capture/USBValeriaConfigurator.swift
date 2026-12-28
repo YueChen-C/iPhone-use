@@ -201,6 +201,8 @@ enum USBValeriaConfigurator {
     enum ActivationOutcome: Equatable {
         case switched(ActivatedSwitch)
         case unconfirmedSwitch(ActivatedSwitch)
+        case alreadyActive
+        case cancelled
         case blockedByActiveUSBNetwork
         case blockedByUSBResourceShortage
         case notActivated
@@ -847,8 +849,8 @@ enum USBValeriaConfigurator {
     ) -> ActivationOutcome {
         queue.sync {
             guard shouldProceed() else {
-                log("USB Valeria activation skipped: recovery topology guard rejected before USB scan")
-                return .notActivated
+                log("USB Valeria recovery cancelled before USB scan")
+                return .cancelled
             }
             guard ensureLedgerHealthyLocked() else {
                 log("USB Valeria activation skipped: switch ledger is not healthy")
@@ -906,8 +908,8 @@ enum USBValeriaConfigurator {
                 return .notActivated
             }
             guard shouldProceed() else {
-                log("USB Valeria activation skipped: recovery topology changed after USB scan")
-                return .notActivated
+                log("USB Valeria recovery cancelled after USB scan")
+                return .cancelled
             }
 
             return activateDormantValeriaOnServiceLocked(
@@ -1398,7 +1400,7 @@ enum USBValeriaConfigurator {
                 )
             case .blockedByActiveUSBNetwork:
                 log("skipping USB Valeria activation: iPhone USB network is protected by active route policy")
-            case .blockedByUSBResourceShortage:
+            case .alreadyActive, .cancelled, .blockedByUSBResourceShortage:
                 break
             case .notActivated:
                 let summary = descriptors.map {
@@ -1778,7 +1780,7 @@ struct USBSwitchLedger {
             log(
                 "USB Valeria activation skipped for entry 0x\(String(session.registryEntryID, radix: 16)): current configuration \(initialConfig) already advertises Valeria"
             )
-            return .notActivated
+            return .alreadyActive
         } else if let dormant = USBValeriaConfigurator.dormantValeriaConfiguration(
             currentConfiguration: initialConfig, configurations: descriptors)
         {
@@ -1801,8 +1803,8 @@ struct USBSwitchLedger {
         else { return .blockedByActiveUSBNetwork }
 
         guard shouldProceed() else {
-            log("USB Valeria activation skipped for entry 0x\(String(session.registryEntryID, radix: 16)): topology guard rejected before open")
-            return .notActivated
+            log("USB Valeria recovery cancelled before open for entry 0x\(String(session.registryEntryID, radix: 16)) (\(initialConfig) -> \(precheckTarget.value))")
+            return .cancelled
         }
         guard session.openSafely() else {
             log("USB Valeria activation skipped for entry 0x\(String(session.registryEntryID, radix: 16)): USBDeviceOpen failed")
@@ -1818,14 +1820,15 @@ struct USBSwitchLedger {
             log("USB Valeria activation skipped for entry 0x\(String(session.registryEntryID, radix: 16)): active configuration \(activeConfig) has no descriptor")
             return .notActivated
         }
-        let targetInfo: USBValeriaConfigurator.ConfigurationDescriptorInfo
+        // CoreMediaIO may have activated Valeria while we opened the device.
+        // Only a configuration change made here belongs in the restore ledger.
         if activeInfo.advertisesValeria {
-            targetInfo = activeInfo
-        } else if let dormant = USBValeriaConfigurator.dormantValeriaConfiguration(
+            log("USB Valeria already active after open for entry 0x\(String(session.registryEntryID, radix: 16)) (configuration \(activeConfig))")
+            return .alreadyActive
+        }
+        guard let targetInfo = USBValeriaConfigurator.dormantValeriaConfiguration(
             currentConfiguration: activeConfig, configurations: descriptors)
-        {
-            targetInfo = dormant
-        } else {
+        else {
             log(
                 "USB Valeria activation skipped for entry 0x\(String(session.registryEntryID, radix: 16)): no Valeria target from active configuration \(activeConfig)"
             )
@@ -1842,7 +1845,10 @@ struct USBSwitchLedger {
                 allowPrimaryNetworkPreemption: allowPrimaryNetworkPreemption)
         else { return .blockedByActiveUSBNetwork }
 
-        guard shouldProceed() else { return .notActivated }
+        guard shouldProceed() else {
+            log("USB Valeria recovery cancelled before SetConfiguration for entry 0x\(String(session.registryEntryID, radix: 16))")
+            return .cancelled
+        }
 
         let baselinePrevious: UInt8
         if let existing = entries[session.registryEntryID],

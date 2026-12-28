@@ -24,6 +24,8 @@ struct StringsUSBSetup: LocalizedTable {
             case .complete: "USB 操控已就绪。"
             case .installFailed: "镜像安装或切换未能确认完成，旧镜像可能已卸载。请保持 USB 连接，检查信任和开发者模式后重试。"
             case .connectionFailed: "镜像已就绪，但 USB 操控未能连接。请重新准备 USB。"
+            case let .unsupportedProduct(build, productType):
+                "下载的开发者镜像 \(build) 不支持 \(productType)。如手机已挂载兼容镜像，请点「重新准备 USB」。否则请先用 Xcode 为这台设备准备开发者镜像。"
             case .cancelled: "已取消准备，手机镜像未更改。"
             case .failed: "镜像准备失败，手机镜像未更改。请检查连接、存储空间、信任和开发者模式后重试。"
             }
@@ -44,6 +46,8 @@ struct StringsUSBSetup: LocalizedTable {
             case .complete: "USB control is ready."
             case .installFailed: "Image setup could not be confirmed. The old image may have been unmounted. Keep USB connected, check trust and Developer Mode, then retry."
             case .connectionFailed: "The image is ready, but USB control could not connect. Try preparing USB again."
+            case let .unsupportedProduct(build, productType):
+                "The downloaded image \(build) does not support \(productType). If a compatible image is mounted, click Prepare USB again. Otherwise, use Xcode to prepare this device first."
             case .cancelled: "Preparation cancelled; phone image unchanged."
             case .failed: "Image preparation failed; phone image unchanged. Check connectivity, free space, trust and Developer Mode before retrying."
             }

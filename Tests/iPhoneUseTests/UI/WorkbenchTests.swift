@@ -4,6 +4,14 @@ import XCTest
 @testable import iPhoneUse
 
 final class WorkbenchStateTests: XCTestCase {
+    func testDuoHardwareNameRequiresExactProductType() {
+        func name(_ product: String) -> String {
+            WorkbenchHardwareIdentity(physicalID: "fixture", productType: product, productVersion: "27.3.1").displayName
+        }
+        XCTAssertEqual(name("iPhone19,4"), "iPhone Duo")
+        XCTAssertEqual(name("iPhone19,40"), "iPhone19,40")
+    }
+
     func testPointerCheckTracksTheCaptureRunAcrossProfilePublication() {
         let source = UUID(), association = UUID()
         func target(id: String = "phone", instance: UUID = source, run: UInt64 = 1,

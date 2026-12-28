@@ -508,6 +508,93 @@ final class USBValeriaConfiguratorTests: XCTestCase {
                 allowPrimaryNetworkPreemption: false))
     }
 
+    // The Valeria descriptor can expose network interfaces without naming them.
+    private let networkValeriaDescriptors: [USBValeriaConfigurator.ConfigurationDescriptorInfo] = [
+        .init(value: 5, name: "PTP + Apple Mobile Device + NCM"),
+        .init(value: 6, name: "PTP + Apple Mobile Device + Valeria", interfaceClasses: [0x06, 0xFF, 0x02, 0x0A]),
+    ]
+
+    func testEmptyDiscoveryStopsBeforeOpenWhenNativeSourceAppears() {
+        let queue = DispatchQueue(label: "valeria-test.source-appeared")
+        let host = MockValeriaRecoveryHost(queue: queue)
+        let pin = USBValeriaConfigurator.PinnedUSBDevice(registryEntryID: 101, serial: nil)
+        let source = MockValeriaRecoverySource(id: "native", pinnedUSBDevice: pin)
+        let session = MockUSBConfigDeviceSession(registryEntryID: 101, initialConfiguration: 5)
+        session.onOpenSafely = { XCTFail("Native capture already owns startup") }
+        var ledger = USBSwitchLedger()
+        CaptureValeriaRecoveryCoordinator.recoverEmptyDiscoveryIfNeeded(
+            host: host,
+            queryTopology: { .observed(.init(attachedEntryIDs: [101], singleDevice: pin)) },
+            activateUSB: { _, _, _, shouldProceed in
+                XCTAssertTrue(shouldProceed())
+                let outcome = ledger.activate(
+                    session: session, descriptors: self.networkValeriaDescriptors,
+                    allowPrimaryNetworkPreemption: false,
+                    inspectEnvironment: {
+                        host.setSources([source], verificationState: .singleDevice)
+                        return (.unknown, nil)
+                    },
+                    shouldProceed: shouldProceed)
+                XCTAssertEqual(outcome, .cancelled)
+                return outcome
+            },
+            restoreUSB: { _ in
+                XCTFail("No switch to restore")
+                return .notTracked
+            })
+        queue.sync {}
+        XCTAssertTrue(host.sources[source.id] === source)
+        XCTAssertTrue(session.setHistory.isEmpty)
+        XCTAssertTrue(ledger.trackedEntryIDs.isEmpty)
+        XCTAssertFalse(host.tracker.emptyDiscoveryInFlight)
+        XCTAssertNil(host.tracker.pendingEmptyDiscoverySwitch)
+        XCTAssertEqual(source.restartCount, 0)
+    }
+
+    func testNativeValeriaActivationDuringOpenDoesNotRewriteConfigurationOrClaimOwnership() {
+        let session = MockUSBConfigDeviceSession(registryEntryID: 101, initialConfiguration: 5)
+        session.onOpenSafely = { session.currentConfiguration = 6 }
+        var ledger = USBSwitchLedger()
+        let outcome = ledger.activate(
+            session: session, descriptors: networkValeriaDescriptors,
+            allowPrimaryNetworkPreemption: false,
+            inspectEnvironment: { (.unknown, nil) },
+            shouldProceed: { true })
+        XCTAssertEqual(outcome, .alreadyActive)
+        XCTAssertEqual(session.currentConfiguration, 6)
+        XCTAssertTrue(session.setHistory.isEmpty)
+        XCTAssertTrue(ledger.trackedEntryIDs.isEmpty)
+    }
+
+    func testFirstFrameDuringValeriaProbeCancelsWithoutCaptureErrorOrRestart() {
+        let queue = DispatchQueue(label: "valeria-test.first-frame")
+        let host = MockValeriaRecoveryHost(queue: queue)
+        let source = MockValeriaRecoverySource(id: "native")
+        host.setSources([source], verificationState: .singleDevice)
+        let session = MockUSBConfigDeviceSession(registryEntryID: 101, initialConfiguration: 5)
+        session.onOpenSafely = { source.hasFrame = true }
+        var ledger = USBSwitchLedger()
+        CaptureValeriaRecoveryCoordinator.recoverIfNeeded(
+            host: host, for: source, restartSource: true,
+            activateUSB: { _, _, _, shouldProceed in
+                ledger.activate(
+                    session: session, descriptors: self.networkValeriaDescriptors,
+                    allowPrimaryNetworkPreemption: false,
+                    inspectEnvironment: { (.unknown, nil) },
+                    shouldProceed: shouldProceed)
+            },
+            restoreUSB: { _ in
+                XCTFail("No switch to restore")
+                return .notTracked
+            })
+        queue.sync {}
+        XCTAssertTrue(source.hasFrame)
+        XCTAssertTrue(session.setHistory.isEmpty)
+        XCTAssertTrue(ledger.trackedEntryIDs.isEmpty)
+        XCTAssertTrue(source.recordedErrors.isEmpty)
+        XCTAssertEqual(source.restartCount, 0)
+    }
+
     func testSwitchLedgerRecordsUnconfirmedSetRetainsTransientFailuresAndNeverOverwritesExternalConfig() {
         let descriptors: [USBValeriaConfigurator.ConfigurationDescriptorInfo] = [
             .init(

@@ -232,7 +232,10 @@ final class USBInputController {
     func refresh(_ device: Device) {
         let allowed = lock.withLock { !stopped && selections[device.id]?.permits(.usb) == true }
         guard allowed else { return }
-        if let entry = input(device) { entry.validateCapture(); return }
+        if let entry = input(device) {
+            entry.validateCapture()
+            if !entry.isRetired { return }
+        }
         // Startup capture objects exist before physical/display identity is
         // confirmed. Wait without inspecting or latching a preparation failure.
         guard ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen),
@@ -407,6 +410,7 @@ final class USBDeviceInput {
     let physicalID: String
     let captureID: UUID
     private weak var boundScreen: ScreenCaptureSession?
+    private var boundSize: CGSize?
     private var screen: ScreenCaptureSession? { lock.withLock { boundScreen } }
     private let lock = NSLock()
     private let queue: DispatchQueue
@@ -451,6 +455,7 @@ final class USBDeviceInput {
     }
     init(device: Device) {
         physicalID = device.id; captureID = device.screen.associationIdentity; boundScreen = device.screen
+        boundSize = device.screen.expectedSize ?? device.screen.size
         queue = DispatchQueue(label: "iphone-use.usb-input.\(device.id)")
     }
     func prepare() {
@@ -481,7 +486,10 @@ final class USBDeviceInput {
                     fresh.close(); throw USBPreparationFailure(.identityMismatch, "USB display/capture identity or dimensions changed")
                 }
                 lock.withLock {
-                    if retired { fresh.close() } else { readiness = .ready; preparationFailure = nil }
+                    guard !retired else { fresh.close(); return }
+                    boundSize = size
+                    readiness = .ready
+                    preparationFailure = nil
                 }
             } catch { fail(error) }
         }
@@ -497,7 +505,12 @@ final class USBDeviceInput {
             return true
         }
         let valid = screenValid
+        let size = valid ? (current.expectedSize ?? current.size) : nil
         let action = lock.withLock { () -> (cancel: Bool, retire: Bool) in
+            // Folding can preserve the physical association while replacing
+            // the digitizer. Keep the previous size across a temporary frame gap.
+            if let size, let boundSize, size != boundSize { return (false, true) }
+            if boundSize == nil { boundSize = size }
             let wasPaused = capturePaused
             capturePaused = !valid
             let cancel = (rebound || (!valid && !wasPaused)) && !retired
