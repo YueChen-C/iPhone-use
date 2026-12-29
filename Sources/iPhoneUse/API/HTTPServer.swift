@@ -7,6 +7,7 @@ struct HTTPRequest {
     let path: String
     let query: [String: String]
     let body: [String: Any]
+    var validObjectBody = true
 
     /// Returns nil until a request header and its declared body are available.
     /// The server handles one request per connection, so trailing bytes are ignored.
@@ -24,7 +25,7 @@ struct HTTPRequest {
         guard data.count - bodyStart >= length else { return nil }
         let bodyData = data[bodyStart..<(bodyStart + length)]
         // Non-object or invalid JSON has historically been treated as an empty body.
-        let body = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] ?? [:]
+        let body = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
 
         let target = String(requestLine[1])
         let components = URLComponents(string: target)
@@ -34,7 +35,8 @@ struct HTTPRequest {
             query[item.name] = item.value ?? ""
         }
         return HTTPRequest(
-            method: String(requestLine[0]), path: components?.path ?? target, query: query, body: body)
+            method: String(requestLine[0]), path: components?.path ?? target, query: query, body: body ?? [:],
+            validObjectBody: bodyData.isEmpty || body != nil)
     }
 
     private static func contentLength(in headerLines: ArraySlice<String>) -> Int {

@@ -20,6 +20,16 @@ enum TextEntry {
         let success = Thread.isMainThread ? write() : DispatchQueue.main.sync(execute: write)
         guard success else { throw DeviceError("Could not write clipboard") }
     }
+
+    // A copy made on the Mac while USB was busy takes precedence. Keep this
+    // local so Universal Clipboard cannot relay the text back to the phone.
+    static func copyFromPhone(_ text: String, changeCount: Int, pasteboard: NSPasteboard = .general) throws {
+        guard !text.isEmpty, pasteboard.changeCount == changeCount else {
+            throw DeviceError(StringsWorkbench.current.usbCopyToMacCancelled)
+        }
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        guard pasteboard.setString(text, forType: .string) else { throw DeviceError("Could not write clipboard") }
+    }
 }
 
 enum TextEntryStep {

@@ -254,7 +254,8 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     private let guide = WorkbenchActionButton()
     private let send = WorkbenchActionButton()
     private let usbPaste = WorkbenchActionButton()
-    private var usbTextAction: PhoneControlView.TextAction = .usbCopy
+    private let usbCopyToPhone = WorkbenchActionButton()
+    private let usbCopyToMac = WorkbenchActionButton()
     private let paste = WorkbenchActionButton()
     private let text = NSTextField()
     private var shortcutButtons: [ControlShortcut: WorkbenchActionButton] = [:]
@@ -292,7 +293,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             selectedTitle, targetHint, targetChip, deviceDetail, captureTitle, connection, status,
             backendTitle, backend, backendHelp, recalibrateButton, recalibrationStatus, controlsTitle, inputReady, controlHint,
             manageApps,
-            textTitle, textBackground, text, send, usbPaste, paste, help, aiCard, inspectorRule,
+            textTitle, textBackground, text, send, usbPaste, usbCopyToPhone, usbCopyToMac, paste, help, aiCard, inspectorRule,
         ].forEach(inspector.addSubview)
         listScroll.documentView = listDocument
         listScroll.hasVerticalScroller = true
@@ -386,19 +387,24 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         send.appearanceStyle = .solid
         send.symbolName = "arrow.right"
         send.font = .systemFont(ofSize: 10)
-        usbPaste.appearanceStyle = .outline
+        for button in [usbPaste, usbCopyToPhone, usbCopyToMac] {
+            button.appearanceStyle = .outline
+            button.font = .systemFont(ofSize: 10)
+        }
         usbPaste.symbolName = "cable.connector"
-        usbPaste.font = .systemFont(ofSize: 10)
         usbPaste.setAccessibilityIdentifier("workbench-usb-paste")
+        usbCopyToPhone.symbolName = "iphone"
+        usbCopyToPhone.setAccessibilityIdentifier("workbench-usb-copy-to-phone")
+        usbCopyToPhone.invoke = { [weak self] in self?.sendText(.usbCopy) }
+        usbCopyToMac.symbolName = "macbook"
+        usbCopyToMac.setAccessibilityIdentifier("workbench-usb-copy-to-mac")
+        usbCopyToMac.invoke = { [weak self] in self?.sendText(.usbRead) }
         paste.appearanceStyle = .plain
         paste.symbolName = "doc.on.clipboard"
         paste.font = .systemFont(ofSize: 10)
         api.invoke = { [weak self] in self?.showInfo(.api) }
         send.invoke = { [weak self] in self?.sendText(.keyboard) }
-        usbPaste.invoke = { [weak self] in
-            guard let self else { return }
-            self.sendText(self.usbTextAction)
-        }
+        usbPaste.invoke = { [weak self] in self?.sendText(.usbPaste) }
         paste.invoke = { [weak self] in self?.perform(.paste) }
         let shortcuts: [ControlShortcut] = [.home, .search, .power, .volumeDown, .volumeUp, .enter, .inputMethod]
         for shortcut in shortcuts {
@@ -656,19 +662,15 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         paste.isEnabled = available.contains(.paste) && pending == nil
         send.isEnabled = available.contains(.enter) && hasDraft
         let canPaste = preview ? state.selected?.shortcuts.contains(.paste) == true : available.contains(.paste)
-        let transferring = pending == .usbPaste || pending == .usbCopy
-        if let pending, transferring {
-            usbTextAction = pending
-        } else if pending == nil {
-            usbTextAction = canPaste ? .usbPaste : .usbCopy
+        help.stringValue = switch pending {
+        case .usbRead: t.usbClipboardReading
+        case .usbPaste, .usbCopy: t.usbPasteWorking
+        default: canPaste ? t.usbPasteHint : t.usbCopyHint
         }
-        let copyOnly = usbTextAction == .usbCopy
-        let hint = copyOnly ? t.usbCopyHint : t.usbPasteHint
-        usbPaste.title = copyOnly ? t.usbCopy : t.usbPaste
-        usbPaste.setAccessibilityLabel(usbPaste.title)
-        usbPaste.toolTip = hint
-        help.stringValue = transferring ? t.usbPasteWorking : hint
-        usbPaste.isEnabled = targetReady && hasDraft && currentController?.controlView.canTransferText == true
+        let canTransfer = targetReady && pending == nil && currentController?.controlView.canTransferText == true
+        usbPaste.isEnabled = canTransfer && hasDraft && canPaste
+        usbCopyToPhone.isEnabled = canTransfer && hasDraft
+        usbCopyToMac.isEnabled = canTransfer
         footer.stringValue =
             message.isEmpty
             ? (preview
@@ -813,12 +815,21 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     }
 
     private func sendText(_ action: PhoneControlView.TextAction) {
-        guard action == .keyboard ? send.isEnabled : usbPaste.isEnabled,
+        let button = switch action {
+        case .keyboard: send
+        case .usbPaste: usbPaste
+        case .usbCopy: usbCopyToPhone
+        case .usbRead: usbCopyToMac
+        }
+        guard button.isEnabled,
               let id = state.selectedID, let controller = controllers[id], textInFlight[id] == nil else { return }
-        let value = text.stringValue
+        let value = action == .usbRead ? "" : text.stringValue
         let draftRevision = draftRevisions[id, default: 0]
         textInFlight[id] = action
-        if action != .keyboard { message = StringsWorkbench.current.usbPasteWorking }
+        if action != .keyboard {
+            let table = StringsWorkbench.current
+            message = action == .usbRead ? table.usbClipboardReading : table.usbPasteWorking
+        }
         window?.makeFirstResponder(controller.controlView)
         render()
         controller.controlView.sendText(value, action: action) { [weak self] result in
@@ -839,6 +850,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
                     case .keyboard: table.textSent
                     case .usbPaste: table.usbPasteRequested
                     case .usbCopy: table.usbCopied
+                    case .usbRead: table.usbCopiedToMac
                     }
                     self.message = "\(feedback) · \(self.cards[id]?.deviceName ?? id)"
                 }
@@ -1007,6 +1019,15 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         manageApps.title = WorkbenchAppManager.title(language)
         manageApps.setAccessibilityLabel(manageApps.title)
         textTitle.stringValue = t.textInput
+        usbPaste.title = t.usbPaste
+        usbPaste.setAccessibilityLabel(t.usbPaste)
+        usbPaste.toolTip = t.usbPasteHint
+        usbCopyToPhone.title = t.usbCopy
+        usbCopyToPhone.setAccessibilityLabel(t.usbCopy)
+        usbCopyToPhone.toolTip = t.usbCopyHint
+        usbCopyToMac.title = t.usbCopyToMac
+        usbCopyToMac.setAccessibilityLabel(t.usbCopyToMac)
+        usbCopyToMac.toolTip = t.usbCopyToMacHint
         text.placeholderString = zh ? "输入要发送到 iPhone 的文字…" : "Enter text to send to iPhone…"
         connect.title = t.connect
         canvasHint.stringValue = zh ? "♧ 点击画面即可操控     ⌘ 快捷键" : "Click screen to control     ⌘ Shortcuts"
@@ -1085,7 +1106,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         let guidanceOffset = guidanceHeight > 0 ? max(0, guidanceHeight - 42) + 12 : 0
         let calibrationOffset: CGFloat = recalibrateButton.isHidden ? 0 : 42
         let controlsOffset = guidanceOffset + calibrationOffset
-        inspector.frame = NSRect(x: 0, y: 0, width: 312, height: max(930 + controlsOffset, inspectorScroll.bounds.height))
+        inspector.frame = NSRect(x: 0, y: 0, width: 312, height: max(950 + controlsOffset, inspectorScroll.bounds.height))
         canvas.frame = NSRect(x: 232, y: 64, width: w - 544, height: h - 94)
         footer.frame = NSRect(x: 17, y: h - 24, width: w - 34, height: 18)
         workspace.frame = NSRect(x: 15, y: 48, width: 202, height: 39)
@@ -1179,11 +1200,13 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         paste.frame = NSRect(x: iw - 14 - pasteWidth, y: 495 + textOffset, width: pasteWidth, height: 26)
         textBackground.frame = NSRect(x: 22, y: 525 + textOffset, width: inner, height: 65)
         text.frame = NSRect(x: 33, y: 537 + textOffset, width: inner - 22, height: 44)
-        let sendWidth = max(106, send.requiredContentWidth)
-        usbPaste.frame = NSRect(x: 22, y: 598 + textOffset, width: inner - 8 - sendWidth, height: 31)
-        send.frame = NSRect(x: iw - 22 - sendWidth, y: 598 + textOffset, width: sendWidth, height: 31)
-        help.frame = NSRect(x: 22, y: 639 + textOffset, width: inner, height: 35)
-        aiCard.frame = NSRect(x: 22, y: max(710 + textOffset, inspector.bounds.height - 135), width: inner, height: 114)
+        let textButtonWidth = (inner - 8) / 2
+        for (index, button) in [usbPaste, send, usbCopyToPhone, usbCopyToMac].enumerated() {
+            button.frame = NSRect(x: 22 + CGFloat(index % 2) * (textButtonWidth + 8),
+                                  y: 598 + textOffset + CGFloat(index / 2) * 39, width: textButtonWidth, height: 31)
+        }
+        help.frame = NSRect(x: 22, y: 678 + textOffset, width: inner, height: 35)
+        aiCard.frame = NSRect(x: 22, y: max(729 + textOffset, inspector.bounds.height - 135), width: inner, height: 114)
         updateActivity()
         infoOverlay?.frame = bounds
         infoOverlay?.layoutSubtreeIfNeeded()

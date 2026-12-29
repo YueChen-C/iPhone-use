@@ -111,6 +111,10 @@ enum MCPToolCatalog {
                     "text": ["type": "string", "minLength": 1], "device": device,
                     "copy_only": ["type": "boolean", "default": false],
                 ], required: ["text"]),
+            ["name": "usb_get_clipboard", "description": table.toolUSBGetClipboard,
+             "inputSchema": ["type": "object", "properties": ["device": device, "device_id": device],
+                             "additionalProperties": false],
+             "annotations": ["readOnlyHint": true]],
             tool(
                 "press_key",
                 table.toolPressKey,
@@ -331,6 +335,9 @@ struct MCPToolRequest {
             var body = try scaled(arguments, ["points"], longEdge: longEdge, language: language)
             body["duration"] = arguments["duration"] ?? 0.3
             return MCPToolRequest(path: "/swipe", body: body)
+        case "usb_get_clipboard":
+            try USBClipboardReadRequest.validate(arguments)
+            return MCPToolRequest(path: "/usb_get_clipboard", body: withDevice([:], device))
         case "usb_paste_text":
             var body = arguments
             body.removeValue(forKey: "include_image")

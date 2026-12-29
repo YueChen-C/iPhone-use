@@ -5,6 +5,39 @@ import XCTest
 @testable import iPhoneUse
 
 final class HTTPMessageTests: XCTestCase {
+    func testUSBClipboardReadReturnsOnlyRequestedTextWithoutCachingOrInput() throws {
+        let request = HTTPRequest(method: "POST", path: "/usb_get_clipboard", query: [:], body: ["device_id": "phone"])
+        let text = "  中文，测试！\n🎉\t"
+        let response = USBClipboardReadRequest.response(request) { selector in
+            XCTAssertEqual(selector, "phone")
+            return ("phone", text)
+        }
+        XCTAssertEqual(response.status, 200)
+        XCTAssertEqual(response.headers["Cache-Control"], "no-store")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+        XCTAssertEqual(body["text"] as? String, text)
+        XCTAssertEqual(body["device"] as? String, "phone")
+        XCTAssertEqual(body["ok"] as? Bool, true)
+        for failure in [USBPasteboard.Failure.busy, .noText, .unavailable, .readFailed, .invalidIdentity, .readTooLarge] {
+            let error = USBClipboardReadRequest.response(request) { _ in throw failure }
+            XCTAssertEqual(error.status, failure == .busy ? 409 : ([.noText, .readTooLarge].contains(failure) ? 400 : 503))
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: error.body) as? [String: Any])
+            XCTAssertEqual(payload["code"] as? String, "usb_clipboard_read_failed")
+            XCTAssertNil(payload["text"])
+        }
+    }
+
+    func testUSBClipboardReadRejectsBadSelectorAndMalformedJSONBeforeDeviceLookup() throws {
+        for body in ["[]", "{", #"{"device":42}"#, #"{"device_id":" "}"#, #"{"text":"write"}"#] {
+            let wire = "POST /usb_get_clipboard HTTP/1.1\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+            let request = try XCTUnwrap(HTTPRequest.parse(Data(wire.utf8)))
+            XCTAssertEqual(USBClipboardReadRequest.response(request) { _ in
+                XCTFail("Invalid clipboard request dispatched")
+                return ("phone", "")
+            }.status, 400)
+        }
+    }
+
     func testUSBPasteReceiptsDescribeClipboardAndKeyboardSeparately() throws {
         for copyOnly in [true, false] {
             let request = HTTPRequest(method: "POST", path: "/usb_paste_text", query: [:],

@@ -317,7 +317,7 @@ final class WorkbenchStateTests: XCTestCase {
 
     func testUnboundPhoneTextIsRefusedSynchronouslyWithoutServiceWork() {
         let view = PhoneControlView(deviceID: "not-a-device", frame: .zero)
-        for action in [PhoneControlView.TextAction.keyboard, .usbPaste, .usbCopy] {
+        for action in [PhoneControlView.TextAction.keyboard, .usbPaste, .usbCopy, .usbRead] {
             var outcome: Result<Void, Error>?
             view.sendText("hello", action: action) { outcome = $0 }
             guard case .failure = outcome else { return XCTFail("unbound view must refuse input") }
@@ -740,7 +740,21 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertTrue(root.subviews.allSatisfy { $0.frame.maxX <= root.bounds.maxX + 1 })
     }
 
-    func testUSBTextActionUsesKeyboardReadinessOnEitherBackendAndFitsBesideSend() throws {
+    func testCopyFromPhoneUsesTheMacClipboardOnlyWhenItHasNotChanged() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let original = "  手机复制，中文！🙂\n第二行\te\u{301} "
+        let revision = board.changeCount
+        try TextEntry.copyFromPhone(original, changeCount: revision, pasteboard: board)
+        let received = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertEqual(Data(received.utf8), Data(original.utf8))
+        XCTAssertThrowsError(try TextEntry.copyFromPhone("late", changeCount: revision, pasteboard: board))
+        XCTAssertThrowsError(try TextEntry.copyFromPhone("", changeCount: board.changeCount, pasteboard: board))
+        XCTAssertEqual(board.string(forType: .string), original)
+        XCTAssertFalse(PhoneControlView.TextAction.usbRead.needsKeyboard)
+    }
+
+    func testUSBCopyButtonsRemainVisibleWithAndWithoutAKeyboardAndFitBesideEachOther() throws {
         _ = NSApplication.shared
         let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
         let table = StringsWorkbench.current
@@ -751,9 +765,21 @@ final class WorkbenchNativeViewTests: XCTestCase {
                 renderLayout(root)
                 let buttons = descendants(root).compactMap { $0 as? WorkbenchActionButton }
                 let transfer = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-paste" })
+                let receive = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-copy-to-mac" })
+                let copy = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-copy-to-phone" })
+                XCTAssertEqual(copy.title, table.usbCopy)
+                XCTAssertEqual(copy.toolTip, table.usbCopyHint)
+                XCTAssertFalse(copy.isEnabled)
+                XCTAssertLessThan(copy.frame.maxX, receive.frame.minX)
+                XCTAssertGreaterThanOrEqual(copy.frame.width, copy.requiredContentWidth)
+                XCTAssertEqual(receive.title, table.usbCopyToMac)
+                XCTAssertEqual(receive.toolTip, table.usbCopyToMacHint)
+                XCTAssertFalse(receive.isEnabled)
+                XCTAssertGreaterThan(receive.frame.minY, transfer.frame.maxY)
+                XCTAssertGreaterThanOrEqual(receive.frame.width, receive.requiredContentWidth)
                 let send = try XCTUnwrap(buttons.first { $0.title == table.send })
-                XCTAssertEqual(transfer.title, ready ? table.usbPaste : table.usbCopy)
-                XCTAssertEqual(transfer.toolTip, ready ? table.usbPasteHint : table.usbCopyHint)
+                XCTAssertEqual(transfer.title, table.usbPaste)
+                XCTAssertEqual(transfer.toolTip, table.usbPasteHint)
                 XCTAssertFalse(transfer.isEnabled, "Preview must not start a USB worker")
                 XCTAssertLessThan(transfer.frame.maxX, send.frame.minX)
                 XCTAssertGreaterThanOrEqual(transfer.frame.width, transfer.requiredContentWidth)

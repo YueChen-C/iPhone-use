@@ -32,6 +32,7 @@ struct StringsMCP: LocalizedTable {
     let toolSwipe: String
     let toolTypeText: String
     let toolUSBPasteText: String
+    let toolUSBGetClipboard: String
     let toolPressKey: String
     let toolKeyboardSequence: String
     let toolHome: String
@@ -98,6 +99,8 @@ struct StringsMCP: LocalizedTable {
             "通过当前键盘输入 ASCII 或汉字拼音。clear_before 先全选清空，commit_ime 追加空格，press_enter 或 submit 追加回车，ensure_chinese_ime 尝试切换中文输入法。use_clipboard 使用 Mac 剪贴板。要保留全角标点和 Emoji，请使用 usb_paste_text。",
         toolUSBPasteText:
             "通过 USB 覆盖并核对目标 iPhone 剪贴板，原样传输中文、全角标点、换行和 Emoji。默认用当前蓝牙或 USB 键盘发送一次 ⌘V，请先聚焦输入框。copy_only=true 只复制，无需键盘。需要信任连接、开发者模式和兼容 DDI，可关闭 USB 触控。iOS 可能要求允许粘贴，请核对输入框，避免重复操作。",
+        toolUSBGetClipboard:
+            "按需通过 USB 读取指定 iPhone 剪贴板中的单段纯文本，返回 device 和 text。需要已信任的连接、开发者模式和兼容 DDI。可关闭 USB 触控，无需键盘。仅在用户需要获取剪贴板内容时调用。",
         toolPressKey:
             "按下按键，可带修饰键。按键：enter、escape、backspace、tab、space、up、down、left、right 或单个字符。修饰键：cmd、shift、alt、ctrl。cmd+space 打开聚焦搜索。",
         toolKeyboardSequence:
@@ -167,6 +170,8 @@ struct StringsMCP: LocalizedTable {
             "Type ASCII or Chinese via Pinyin on the selected keyboard. clear_before selects and deletes, commit_ime adds Space, press_enter or submit adds Return, and ensure_chinese_ime attempts a Chinese IME switch. use_clipboard uses the Mac clipboard. Use usb_paste_text for full-width punctuation and emoji.",
         toolUSBPasteText:
             "Replace and verify the iPhone clipboard over USB with exact Unicode text including Chinese, full-width punctuation, line breaks and emoji. Focus the field first. Sends one ⌘V via the selected Bluetooth or USB keyboard. Set copy_only=true to copy without a keyboard. Requires trust, Developer Mode and a compatible DDI. USB Touch is optional. iOS may prompt for paste permission. Check the field before repeating.",
+        toolUSBGetClipboard:
+            "Read one plain text selection from the selected iPhone clipboard over USB. Returns device and text. Requires trust, Developer Mode and a compatible DDI. Keyboard and USB Touch are optional. Use only when the user requests clipboard contents.",
         toolPressKey:
             "Press a key, optionally with modifiers. Keys: enter, escape, backspace, tab, space, up, down, left, right, or a character. Modifiers: cmd, shift, alt, ctrl. cmd+space opens Spotlight.",
         toolKeyboardSequence:

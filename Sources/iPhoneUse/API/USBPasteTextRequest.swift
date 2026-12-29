@@ -53,14 +53,19 @@ struct USBPasteTextRequest {
         }
     }
 
-    static func perform(_ action: Self, selector: String?) throws -> (id: String, backend: InputBackendKind) {
-        let registry = DeviceRegistry.shared
-        let device = try registry.find(selector)
+    static func selectedDevice(_ selector: String?) throws -> Device {
+        let device = try DeviceRegistry.shared.find(selector)
         // MCP has already resolved aliases under the device lock. A stale ID
         // must not fall through to a name or prefix match on another phone.
         if let selector, device.id.caseInsensitiveCompare(selector) != .orderedSame {
             throw USBPasteboard.Failure.invalidIdentity
         }
+        return device
+    }
+
+    static func perform(_ action: Self, selector: String?) throws -> (id: String, backend: InputBackendKind) {
+        let registry = DeviceRegistry.shared
+        let device = try selectedDevice(selector)
         let controller = USBInputController.shared
         let route = controller.generation(device.id)
         let backend = controller.selected(device.id)
@@ -81,5 +86,45 @@ struct USBPasteTextRequest {
                 && controller.generation(device.id) == route && controller.selected(device.id) == backend
         }
         return (device.id, backend)
+    }
+}
+
+enum USBClipboardReadRequest {
+    static func validate(_ options: [String: Any]) throws {
+        guard options.allSatisfy({ key, value in
+            (key == "device" || key == "device_id") && (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }) else { throw DeviceError("usb_get_clipboard accepts only a non-empty device or device_id") }
+    }
+
+    static func response(_ request: HTTPRequest, perform: (String?) throws -> (id: String, text: String)) -> HTTPResponse {
+        guard request.validObjectBody else { return .error("Expected a JSON object") }
+        do {
+            try validate(request.body)
+            try validate(request.query)
+        } catch { return .error(String(describing: error)) }
+
+        do {
+            let selector = ControlAPI.deviceSelector(body: request.body, query: request.query)
+            let result = try perform(selector)
+            var response = HTTPResponse.json(["ok": true, "device": result.id, "text": result.text])
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        } catch {
+            let failure = error as? USBPasteboard.Failure
+            let status = switch failure {
+            case .busy: 409
+            case .noText, .readTooLarge: 400
+            default: 503
+            }
+            return .json(["error": String(describing: error), "code": "usb_clipboard_read_failed"], status: status)
+        }
+    }
+
+    static func perform(_ selector: String?) throws -> (id: String, text: String) {
+        let device = try USBPasteTextRequest.selectedDevice(selector)
+        let text = try USBPasteboard.read(from: device) {
+            ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen)
+        }
+        return (device.id, text)
     }
 }

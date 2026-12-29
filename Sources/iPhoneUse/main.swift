@@ -32,6 +32,11 @@ if CommandLine.arguments.dropFirst().first == DDIFirstMount.argument {
     exit(DDIFirstMount.run(arguments: Array(CommandLine.arguments.dropFirst(2)), inputLease: ddiInputLease))
 }
 
+if CommandLine.arguments.dropFirst().first == USBPasteboardWorker.readArgument {
+    guard let ddiInputLease, CommandLine.arguments.count == 3 else { exit(64) }
+    exit(USBPasteboardWorker.run(device: CommandLine.arguments[2], length: nil, lease: ddiInputLease))
+}
+
 if CommandLine.arguments.dropFirst().first == USBPasteboardWorker.argument {
     guard let ddiInputLease, CommandLine.arguments.count == 4,
           let length = Int(CommandLine.arguments[3]) else { exit(64) }
