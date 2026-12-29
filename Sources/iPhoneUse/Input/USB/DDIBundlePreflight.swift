@@ -125,6 +125,12 @@ enum DDILocalFile {
 }
 
 struct DDIBundlePreflight: Encodable {
+    struct UnsupportedProduct: Error, CustomStringConvertible {
+        let build: String
+        let productType: String
+        var description: String { "DDI \(build) does not support product \(productType)" }
+    }
+
     struct FileDigest: Codable, Equatable {
         let path: String
         let bytes: UInt64
@@ -182,12 +188,15 @@ struct DDIBundlePreflight: Encodable {
         }
         let manifest = try plist(manifestBytes), version = try plist(versionBytes)
         guard let identities = manifest["BuildIdentities"] as? [[String: Any]], !identities.isEmpty, identities.count <= 2048,
-              let supported = manifest["SupportedProductTypes"] as? [String], supported.contains(productType),
+              let supported = manifest["SupportedProductTypes"] as? [String], !supported.isEmpty,
               let build = manifest["ProductBuildVersion"] as? String, !build.isEmpty,
               version["ProductBuildVersion"] as? String == build, version["Platform"] as? String == "iOS",
               let projects = version["ProjectMetadata"] as? [[String: Any]],
               let coreDevice = projects.first(where: { $0["Project"] as? String == "CoreDevice" })?["Version"] as? String else {
             throw DDIManagementError("DDI manifest/version/product compatibility metadata is invalid")
+        }
+        guard supported.contains(productType) else {
+            throw UnsupportedProduct(build: build, productType: productType)
         }
         var expected: [String: Data] = [:]
         let compatible = identities.filter { $0["Ap,ProductType"] as? String == productType }

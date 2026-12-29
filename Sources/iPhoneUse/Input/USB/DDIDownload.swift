@@ -61,6 +61,10 @@ final class DDIDownload {
                     let prepared = Self.prepared(at: destination)
                     do {
                         _ = try Self.verifyCached(at: destination, productType: productType)
+                    } catch let error as DDIBundlePreflight.UnsupportedProduct {
+                        // Another phone can still use this revision. Fetching
+                        // the same pinned manifest cannot add a missing model.
+                        throw error
                     } catch {
                         try checkCancelled()
                         // Only this revision's app-owned cache entry is discarded.

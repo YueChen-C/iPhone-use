@@ -204,7 +204,11 @@ final class DDIManagementTests: XCTestCase {
         try writeManifest(manifest(extra: true)); XCTAssertThrowsError(try inspect())
         try writeManifest(manifest(otherProduct: "iPhone0,0")); XCTAssertThrowsError(try inspect())
         try writeManifest(manifest())
-        XCTAssertThrowsError(try DDIBundlePreflight.inspect(bundle: root, source: receipt(), productType: "iPhone0,0"))
+        XCTAssertThrowsError(try DDIBundlePreflight.inspect(bundle: root, source: receipt(), productType: "iPhone0,0")) {
+            let mismatch = $0 as? DDIBundlePreflight.UnsupportedProduct
+            XCTAssertEqual(mismatch?.build, "FIXTURE1")
+            XCTAssertEqual(mismatch?.productType, "iPhone0,0")
+        }
     }
     func testUnrelatedLegacyAndCryptexIdentitiesAreExplicitlyOutOfScope() throws {
         var value = manifest()

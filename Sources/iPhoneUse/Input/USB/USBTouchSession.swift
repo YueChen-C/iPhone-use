@@ -172,34 +172,95 @@ final class USBTouchSession {
         return result
     }
 
-    static func display(_ client: USBRemoteXPC, identifier: String) throws -> (Int, Int) {
+    struct Display: Equatable {
+        enum Orientation: String { case rot0, rot90, rot270 }
+
+        let panelID: String?
+        let orientation: Orientation
+        let mode: CGSize
+        let captureSize: CGSize
+
+        // HID reports use the panel's native axes. The caller supplies fractions
+        // of the oriented capture, including when CoreMediaIO scales the image.
+        func nativePoint(_ point: USBTouchPoint) -> USBTouchPoint {
+            switch orientation {
+            case .rot0: return point
+            case .rot90: return USBTouchPoint(x: point.y, y: 1 - point.x)
+            case .rot270: return USBTouchPoint(x: 1 - point.y, y: point.x)
+            }
+        }
+
+        var dimensions: (Int, Int) { (Int(captureSize.width), Int(captureSize.height)) }
+    }
+
+    static func display(_ client: USBRemoteXPC, identifier: String) throws -> Display {
         let answer = try client.request(command("com.apple.coredevice.feature.getdisplayinfo", identifier: identifier))
-        return try displayDimensions(answer)
+        return try activeDisplay(answer)
     }
 
     static func displayDimensions(_ answer: [String: Any]) throws -> (Int, Int) {
+        try activeDisplay(answer).dimensions
+    }
+
+    static func activeDisplay(_ answer: [String: Any]) throws -> Display {
         guard answer["CoreDevice.error"] == nil,
               let output = answer["CoreDevice.output"] as? [String: Any],
-              let displays = output["displays"] as? [[String: Any]],
-              displays.allSatisfy({ boolean($0["primary"]) != nil }),
-              displays.filter({ boolean($0["primary"]) == true }).count == 1,
-              let primary = displays.first(where: { boolean($0["primary"]) == true }),
-              boolean(primary["external"]) == false,
-              primary["currentOrientation"] as? String == "rot0",
-              primary["nativeOrientation"] as? String == "rot0",
               output["backlightState"] as? String == "activeOn",
-              let mode = primary["currentMode"] as? [String: Any], let rawSize = mode["size"] as? [NSNumber],
+              let displays = output["displays"] as? [[String: Any]],
+              displays.allSatisfy({ boolean($0["primary"]) != nil && boolean($0["external"]) != nil }),
+              displays.filter({ isTrue($0["primary"]) }).count == 1,
+              let primary = displays.first(where: { isTrue($0["primary"]) }),
+              !isTrue(primary["external"]) else {
+            throw USBPreparationFailure(.displayUnavailable, "USB touch requires an internal primary display")
+        }
+        let primarySize = try modeSize(primary)
+        let panels = displays.filter { !isTrue($0["external"]) }
+        if panels.count == 1 {
+            guard primary["currentOrientation"] as? String == "rot0",
+                  primary["active"] == nil || isTrue(primary["active"]),
+                  primary["backlightState"] == nil || primary["backlightState"] as? String == "activeOn" else {
+                throw USBPreparationFailure(.displayUnavailable, "USB touch requires an active portrait primary display")
+            }
+            return Display(panelID: nil, orientation: .rot0, mode: primarySize, captureSize: primarySize)
+        }
+
+        // Duo keeps the cover marked primary. The inactive panel may still
+        // report a lit backlight while folding, so only check the active one.
+        let activePanels = panels.filter { isTrue($0["active"]) }
+        guard panels.count == 2, activePanels.count == 1, let active = activePanels.first,
+              active["backlightState"] as? String == "activeOn",
+              panels.allSatisfy({ panel in
+                  guard let id = panel["uniqueId"] as? String else { return false }
+                  return boolean(panel["active"]) != nil && !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              }),
+              let id = active["uniqueId"] as? String,
+              displays.filter({ $0["uniqueId"] as? String == id }).count == 1,
+              let raw = active["currentOrientation"] as? String, let rotation = Display.Orientation(rawValue: raw) else {
+            throw USBPreparationFailure(.displayUnavailable, "USB touch requires one identifiable active built-in display")
+        }
+        let mode = try modeSize(active)
+        // The folded and unfolded streams share the primary panel's long-edge
+        // limit. The capture admission check handles odd-to-even YUV padding.
+        let height = min(mode.height, primarySize.height)
+        let width = (height * mode.width / mode.height).rounded()
+        guard width > 0 else { throw USBPreparationFailure(.displayUnavailable, "Invalid scaled USB display width") }
+        let size = rotation == .rot0 ? CGSize(width: width, height: height) : CGSize(width: height, height: width)
+        return Display(panelID: id, orientation: rotation, mode: mode, captureSize: size)
+    }
+
+    private static func modeSize(_ display: [String: Any]) throws -> CGSize {
+        guard display["nativeOrientation"] as? String == "rot0",
+              let mode = display["currentMode"] as? [String: Any], let rawSize = mode["size"] as? [NSNumber],
               rawSize.count == 2,
               rawSize.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }) else {
-            throw USBPreparationFailure(.displayUnavailable, "USB touch requires an active portrait primary display")
+            throw USBPreparationFailure(.displayUnavailable, "Invalid USB display mode")
         }
         let values = rawSize.map(\.doubleValue)
         guard values.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 8192 && $0.rounded() == $0 }),
               values[1] > values[0] else {
             throw USBPreparationFailure(.displayUnavailable, "Invalid USB display dimensions")
         }
-        let size = values.map { Int($0) }
-        return (size[0], size[1])
+        return CGSize(width: values[0], height: values[1])
     }
 
     /// Preserve wire scalar types: NSNumber conversions otherwise wrap signed
@@ -225,16 +286,20 @@ final class USBTouchSession {
         return id
     }
 
-    static func touchscreen(_ answer: [String: Any]) throws -> UInt64 {
+    static func touchscreen(_ answer: [String: Any], panelID: String? = nil) throws -> UInt64 {
         guard let services = answer["connectedServices"] as? [[String: Any]] else {
             throw USBPreparationFailure(.touchscreenUnavailable, "USB HID surfaces unavailable")
         }
-        let matches = services.filter {
-            unsignedInteger($0["PrimaryUsagePage"]) == 13
-                && unsignedInteger($0["PrimaryUsage"]) == 4
-                && isTrue($0["UniversalControlBuiltIn"])
+        let matches = services.filter { service in
+            unsignedInteger(service["PrimaryUsagePage"]) == 13
+                && unsignedInteger(service["PrimaryUsage"]) == 4
+                && isTrue(service["UniversalControlBuiltIn"])
+                && (panelID == nil || service["displayUUID"] as? String == panelID)
         }
         guard matches.count == 1, let id = uniqueServiceID(matches[0], among: services) else {
+            if panelID != nil {
+                throw USBPreparationFailure(.displayUnavailable, "Cannot match the active panel to one USB touchscreen")
+            }
             throw USBPreparationFailure(.touchscreenUnavailable, "USB touchscreen identity ambiguous or unavailable")
         }
         return id
@@ -262,15 +327,21 @@ final class USBTouchSession {
 
     convenience init(physicalID: String, control: USBRemoteXPC, discovery: USBRemoteXPC,
          sender: USBRemoteXPC, identifier: String, indigo: USBRemoteXPC? = nil) throws {
-        let dimensions = try Self.display(control, identifier: identifier)
+        let display = try Self.display(control, identifier: identifier)
         let surfaces = try discovery.request(Self.hidRequest(["connectedServices": .dictionary([:])]))
-        let surface = try Self.touchscreen(surfaces)
+        let surface = try Self.touchscreen(surfaces, panelID: display.panelID)
         let keyboardSurface = Self.keyboardSurface(surfaces)
         // Never query connectedServices on the report-sending connection.
-        self.init(physicalID: physicalID, dimensions: dimensions, surface: surface, keyboardSurface: keyboardSurface,
-                  readDisplay: { try Self.display(control, identifier: identifier) },
-                  ping: { try sender.ping() }, send: { point, touching in
-            let bytes = try USBTouchWire.report(x: point.x, y: point.y, touching: touching,
+        let readDisplay = {
+            guard try Self.display(control, identifier: identifier) == display else {
+                throw USBPreparationFailure(.displayUnavailable, "USB display changed; prepare the active display again")
+            }
+            return display.dimensions
+        }
+        self.init(physicalID: physicalID, dimensions: display.dimensions, surface: surface, keyboardSurface: keyboardSurface,
+                  readDisplay: readDisplay, ping: { try sender.ping() }, send: { point, touching in
+            let native = display.nativePoint(point)
+            let bytes = try USBTouchWire.report(x: native.x, y: native.y, touching: touching,
                                                 timestamp: DispatchTime.now().uptimeNanoseconds)
             try sender.send(Self.hidRequest(["send": .dictionary(["_0": .data(bytes), "_1": .uint(surface)])]))
         }, sendKeyboard: { bytes in

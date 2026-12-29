@@ -672,7 +672,8 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 source.setRegistryAttached(currentEntries[id] != nil)
             }
             let currentRoutes = currentUSBRoutes()
-            let before = provenRoutes.count
+            let previousRoutes = provenRoutes
+            let previousSizes = confirmedSizes
             // AVFoundation's iOS capture UID carries the same serial that the
             // USB registry exposes for these devices. When the serial-to-entry
             // match is unique, USB itself is the identity proof: do not wait
@@ -719,7 +720,9 @@ final class ScreenCaptureManager: CaptureValeriaRecoveryHost {
                 )
             }
             let multiDevice = activeIDs.count > 1 || (observed?.attachedEntryIDs.count ?? 0) > 1
-            changed = topologyChanged || before != provenRoutes.count
+            // A fold can change the capture dimensions without replacing the
+            // USB attachment or source. Publish a screen with the new size.
+            changed = topologyChanged || previousRoutes != provenRoutes || previousSizes != confirmedSizes
                 || screens.values.contains(where: \.calibrationProofNeedsRecheck)
                 || (multiDevice && !requiresDisplayVerification)
             if changed || Set(sources.keys) != activeIDs {

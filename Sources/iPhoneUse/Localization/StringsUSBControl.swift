@@ -20,12 +20,12 @@ struct StringsUSBControl: LocalizedTable {
         status(value, language: .zh)
     }, guidance: { recovery in
         switch recovery {
-        case .unlock: "请解锁这台 iPhone，保持亮屏并竖放，再点击“重新准备 USB”。"
+        case .unlock: "请解锁这台 iPhone，保持亮屏，再点击“重新准备 USB”。"
         case .connection: "请保持 USB 连接，解锁这台 iPhone，稍后点击“重新准备 USB”。"
         case .wait: "正在准备或释放旧会话；请等待。不会自动重放输入。"
         case .connect: "连接并解锁这台原设备，确认画面身份；就绪前无法输入。"
         case .identity: "确认这台原设备的画面与身份；不要根据名称或列表顺序选择其他手机。确认后重新选择 USB Touch。"
-        case .display: "将这台 iPhone 解锁、亮屏并保持竖屏。确认画面后重新选择 USB Touch；不会重放之前的输入。"
+        case .display: "请解锁并保持亮屏。单屏 iPhone 请竖放，iPhone Duo 请等内外屏切换完成，确认画面后点击“重新准备 USB”。"
         case .services: "检查开发者服务和当前 DDI 的 HID 能力。此错误不能确定是信任、开发者模式还是 DDI 原因；不会自动更换镜像。"
         case .host: "当前主机框架或私有 ABI 未受支持。请核对兼容性记录，不要替换系统框架来绕过检查。"
         case .device: "此设备尚不受支持。核对兼容性记录；不会切换到其他手机。"
@@ -46,12 +46,12 @@ struct StringsUSBControl: LocalizedTable {
         status(value, language: .en)
     }, guidance: { recovery in
         switch recovery {
-        case .unlock: "Unlock this iPhone, keep it awake in portrait, then click Prepare USB again."
+        case .unlock: "Unlock this iPhone, keep it awake, then click Prepare USB again."
         case .connection: "Keep USB connected, unlock this iPhone and click Prepare USB again in a moment."
         case .wait: "Preparing or releasing the previous session. Please wait; input is never replayed automatically."
         case .connect: "Connect and unlock this original device and verify its screen identity. Input remains unavailable until ready."
         case .identity: "Verify this original device's screen and identity, not its name or list order. Then explicitly reselect USB Touch."
-        case .display: "Unlock this iPhone, keep its screen on and in portrait. Inspect the screen before reselecting USB Touch; earlier input is not replayed."
+        case .display: "Unlock this iPhone and keep it awake. Hold a single-screen iPhone in portrait. On iPhone Duo, wait for the display switch to finish. Check the screen and click Prepare USB again."
         case .services: "Check developer services and the current DDI's HID capability. This error does not identify trust, Developer Mode or DDI as the cause. No image is changed automatically."
         case .host: "The host framework or private ABI is unsupported. Check the compatibility record; do not replace system frameworks to bypass this gate."
         case .device: "This device is not supported. Check the compatibility record; no other phone will be selected."

@@ -11,6 +11,24 @@ final class USBHIDDiscoveryTests: XCTestCase {
                 ["dictionary": ["DeviceUsagePage": ["int": page], "DeviceUsage": ["int": usage]]]]]]]
     }
 
+    func testDuoRequiresOneDigitizerWithMatchingDisplayIDAndUniqueServiceID() throws {
+        var cover = touchscreen(405)
+        cover["displayUUID"] = "cover"
+        var inner = touchscreen(713)
+        inner["displayUUID"] = "inner"
+        let reply = ["connectedServices": [inner, keyboard(714), cover]]
+        XCTAssertEqual(try USBTouchSession.touchscreen(reply, panelID: "cover"), 405)
+        XCTAssertEqual(try USBTouchSession.touchscreen(reply, panelID: "inner"), 713)
+        XCTAssertThrowsError(try USBTouchSession.touchscreen(reply))
+        var duplicate = touchscreen(715)
+        duplicate["displayUUID"] = "inner"
+        for services in [[cover], [cover, touchscreen(713)], [inner, duplicate], [inner, keyboard(713)]] {
+            XCTAssertThrowsError(try USBTouchSession.touchscreen(["connectedServices": services], panelID: "inner")) {
+                XCTAssertEqual(($0 as? USBPreparationFailure)?.reason, .displayUnavailable)
+            }
+        }
+    }
+
     func testInvalidServiceIDsCannotWrapTruncateOrBecomeBooleanOne() {
         let invalid: [Any] = [0, -1, 7.5, NSNumber(value: 7.0), true, false,
                               Double.nan, Double.infinity, "918", NSNull()]

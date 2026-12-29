@@ -184,7 +184,10 @@ enum CoreDeviceTouchBroker {
         let code = xpc_dictionary_get_int64(error, "code")
         switch code {
         case 10003: return USBPreparationFailure(.deviceLocked, "CoreDevice 10003: unlock this iPhone before preparing USB")
-        case 1011, 4011: return USBPreparationFailure(.connectionUnavailable, "CoreDevice \(code): control connection unavailable")
+        // While Valeria starts, a device in the check-in snapshot can briefly
+        // disappear (1000). A fresh acquisition resolves the same UDID again.
+        case 1000, 1011, 4011:
+            return USBPreparationFailure(.connectionUnavailable, "CoreDevice \(code): control connection unavailable")
         default: return nil
         }
     }

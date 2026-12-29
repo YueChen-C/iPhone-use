@@ -6,6 +6,14 @@ enum USBSetupPresentation: Equatable {
     case inspecting, downloading(Int64, Int64), retrying, verifying
     case checkingImage, uninstalling, installing, verifyingInstallation, connecting
     case complete, cancelled, failed, installFailed, connectionFailed
+    case unsupportedProduct(build: String, productType: String)
+
+    var allowsImageRetry: Bool {
+        switch self {
+        case .unsupportedProduct, .connectionFailed: false
+        default: !isWorking
+        }
+    }
 
     var canCancel: Bool {
         switch self {

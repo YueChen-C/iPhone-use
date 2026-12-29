@@ -100,6 +100,12 @@ final class DDIDownloadTests: XCTestCase {
         }
         let first = try download.prepareCached(productType: "iPhone13,2", cache: cache) { _ in }
         XCTAssertTrue(first.bundle.path.hasPrefix(cache.path + "/")); XCTAssertEqual(fetches, 1)
+        XCTAssertThrowsError(try download.prepareCached(productType: "iPhone19,4", cache: cache) { _ in }) {
+            let mismatch = $0 as? DDIBundlePreflight.UnsupportedProduct
+            XCTAssertEqual(mismatch?.build, "27B52")
+            XCTAssertEqual(mismatch?.productType, "iPhone19,4")
+        }
+        XCTAssertEqual(fetches, 1)
         let second = try download.prepareCached(productType: "iPhone13,2", cache: cache) { _ in }
         XCTAssertEqual(first.bundle, second.bundle); XCTAssertEqual(fetches, 1)
         let sibling = cache.appendingPathComponent("unrelated")

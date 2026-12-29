@@ -4,7 +4,8 @@ import XCTest
 final class USBSetupPresentationTests: XCTestCase {
     private let states: [USBSetupPresentation] = [.inspecting, .downloading(5, 10), .retrying, .verifying,
                                                  .checkingImage, .uninstalling, .installing, .verifyingInstallation,
-                                                 .connecting, .complete, .cancelled, .failed, .installFailed, .connectionFailed]
+                                                 .connecting, .complete, .cancelled, .failed, .installFailed, .connectionFailed,
+                                                 .unsupportedProduct(build: "27B52", productType: "iPhone19,4")]
     func testWorkingStatesAndClampedOrUnknownProgress() {
         XCTAssertEqual(states.filter(\.isWorking), Array(states.prefix(9)))
         XCTAssertEqual(states.filter(\.canCancel), Array(states.prefix(4)))
@@ -31,6 +32,9 @@ final class USBSetupPresentationTests: XCTestCase {
             }
             XCTAssertTrue(table.consent.contains("18 MB")); XCTAssertTrue(table.consent.contains("60 MB"))
             XCTAssertTrue(table.progress(.downloading(5_000_000, 10_000_000)).contains("50%"))
+            let mismatch = table.progress(.unsupportedProduct(build: "27B52", productType: "iPhone19,4"))
+            XCTAssertTrue(mismatch.contains("27B52"))
+            XCTAssertTrue(mismatch.contains("iPhone19,4"))
         }
         XCTAssertTrue(StringsUSBSetup.zh.consent.contains("不会升级 iOS"))
         XCTAssertTrue(StringsUSBSetup.en.consent.contains("does not upgrade iOS"))

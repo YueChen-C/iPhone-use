@@ -944,9 +944,14 @@ enum CaptureValeriaRecoveryCoordinator {
 
             let isEligibleToMutateUSB: () -> Bool = { [weak host] in
                 guard let host else { return false }
-                return withCurrentLifecycle(
-                    host: host, expectedLifecycle: expectedLifecycle, otherwise: false
-                ) { host.recoverySourcesLocked.isEmpty }
+                let sourceCount: Int? = withCurrentLifecycle(
+                    host: host, expectedLifecycle: expectedLifecycle, otherwise: nil
+                ) { host.recoverySourcesLocked.count }
+                guard let sourceCount else { return false }
+                if sourceCount > 0 {
+                    log("USB Valeria empty discovery superseded by native capture (sources=\(sourceCount))")
+                }
+                return sourceCount == 0
             }
 
             let outcome = activateUSB(nil, true, candidate, isEligibleToMutateUSB)
@@ -957,7 +962,7 @@ enum CaptureValeriaRecoveryCoordinator {
                 switchedEntryID = record.registryEntryID
             case .unconfirmedSwitch(let record):
                 unconfirmedEntryID = record.registryEntryID
-            case .blockedByActiveUSBNetwork, .blockedByUSBResourceShortage, .notActivated:
+            case .alreadyActive, .cancelled, .blockedByActiveUSBNetwork, .blockedByUSBResourceShortage, .notActivated:
                 break
             }
 
@@ -1162,6 +1167,8 @@ enum CaptureValeriaRecoveryCoordinator {
                     switchedEntryID = record.registryEntryID
                 case .unconfirmedSwitch(let record):
                     unconfirmedEntryID = record.registryEntryID
+                case .alreadyActive, .cancelled:
+                    break
                 case .blockedByActiveUSBNetwork:
                     source.recordRecoveryError(
                         "USB Personal Hotspot is the active primary network connection")

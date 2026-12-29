@@ -94,6 +94,27 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
         XCTAssertEqual(CoreDeviceTouchBroker.assertionFailure(outer)?.reason, .deviceLocked)
     }
 
+    func testDeviceTemporarilyMissingDuringAssertionRetriesOnlyAcquisition() throws {
+        let error = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_int64(error, "code", 1000)
+        xpc_dictionary_set_string(error, "domain", "other.domain")
+        XCTAssertNil(CoreDeviceTouchBroker.assertionFailure(error))
+        xpc_dictionary_set_string(error, "domain", "com.apple.dt.CoreDeviceError")
+        let failure = try XCTUnwrap(CoreDeviceTouchBroker.assertionFailure(error))
+        XCTAssertEqual(failure.reason, .connectionUnavailable)
+
+        var attempts = 0
+        var starts = 0
+        try CoreDeviceTouchBroker.acquire { markStarted in
+            attempts += 1
+            if attempts == 1 { throw failure }
+            markStarted()
+            starts += 1
+        }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(starts, 1)
+    }
+
     func testLegacyRequestUsesFeatureOnlyAndKeepsTheVersionClaim() {
         let input = xpc_dictionary_create(nil, nil, 0)
         let request = CoreDeviceTouchBroker.featureRequest(
