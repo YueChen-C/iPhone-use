@@ -97,28 +97,8 @@ class WorkbenchActionButton: NSButton {
         // Custom drawing must repaint on release, even when the handler opens a panel.
         needsDisplay = true
     }
-    /// The custom-drawn button fills its whole frame, but NSButtonCell only tracks
-    /// the title/icon rect. Track the full bounds here so every painted pixel presses it.
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        highlight(true)
-        var inside = true
-        while let next = window?.nextEvent(
-            matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
-            inMode: .eventTracking, dequeue: true)
-        {
-            let isInside = bounds.contains(convert(next.locationInWindow, from: nil))
-            if next.type == .leftMouseUp {
-                highlight(false)
-                if isInside { activate() }
-                return
-            }
-            if isInside != inside {
-                inside = isInside
-                highlight(isInside)
-            }
-        }
-        highlight(false)
+        if trackWorkbenchClick(event) { activate() }
     }
     var showsSelection: Bool { retainsSelection && state == .on }
     /// The same content metric used by drawing, exposed for localized layout checks.
@@ -219,6 +199,66 @@ class WorkbenchActionButton: NSButton {
             WorkbenchTheme.text(
                 badge, in: badgeRect.offsetBy(dx: 0, dy: 3), size: 10, color: foreground, alignment: .center)
         }
+    }
+}
+
+private extension NSButton {
+    /// NSButtonCell only tracks the title and icon. Match the full painted bounds instead.
+    func trackWorkbenchClick(_ event: NSEvent) -> Bool {
+        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+        highlight(true)
+        defer { highlight(false) }
+        while let next = window?.nextEvent(
+            matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
+            inMode: .eventTracking, dequeue: true)
+        {
+            let inside = bounds.contains(convert(next.locationInWindow, from: nil))
+            if next.type == .leftMouseUp { return inside && isEnabled }
+            if inside != isHighlighted { highlight(inside) }
+        }
+        return false
+    }
+}
+
+/// Keep AppKit's checkbox semantics and draw the indicator in the workbench palette.
+final class WorkbenchCheckbox: NSButton {
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setButtonType(.switch)
+        setAccessibilityRole(.checkBox)
+        controlSize = .small
+        font = .systemFont(ofSize: 10.5, weight: .medium)
+        alignment = .center
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseDown(with event: NSEvent) {
+        if trackWorkbenchClick(event) { performClick(nil) }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let checked = state == .on
+        let active = isEnabled && checked
+        let color = active ? WorkbenchTheme.accent : (isEnabled ? WorkbenchTheme.ink : WorkbenchTheme.faint)
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
+        (active ? WorkbenchTheme.accentFill : WorkbenchTheme.soft).setFill()
+        path.fill()
+        if isHighlighted {
+            WorkbenchTheme.accent.withAlphaComponent(0.09).setFill()
+            path.fill()
+        }
+
+        guard let font else { return }
+        let size = (title as NSString).size(withAttributes: [.font: font])
+        let icon: CGFloat = 16
+        let gap: CGFloat = 5
+        let x = max(5, (bounds.width - icon - gap - size.width) / 2)
+        WorkbenchTheme.symbol(checked ? "checkmark.square.fill" : "square",
+            in: NSRect(x: x, y: bounds.midY - icon / 2, width: icon, height: icon), color: color)
+        (title as NSString).draw(at: NSPoint(x: x + icon + gap, y: bounds.midY - size.height / 2),
+            withAttributes: [.font: font, .foregroundColor: color])
     }
 }
 
