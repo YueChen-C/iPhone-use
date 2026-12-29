@@ -280,7 +280,18 @@ if mode == "buttons" || mode == "button-release-failure" {
     print("buttons home=true power=true volume=true heldPointerRejected=true queuedExpired=true hardware=simulated")
 }
 try usb.gesture("tap", points: [.init(x: 0.2, y: 0.3)], duration: 0.02)
-try usb.key("v", modifiers: ["cmd"])
+if mode == "normal" {
+    do {
+        try usb.paste { _, _ in throw DeviceError("clipboard verification failed") }
+        throw AXDTX.Failure("failed clipboard unexpectedly pasted")
+    } catch is DeviceError {}
+    try require(usb.isKeyboardReady, "clipboard failure retired the keyboard")
+    try usb.paste { keyboardID, current in
+        try require(keyboardID == a.id && current(), "clipboard preparation lost the keyboard identity")
+    }
+} else {
+    try usb.key("v", modifiers: ["cmd"])
+}
 let root = ProcessInfo.processInfo.environment["INPUT_ROUTING_FIXTURE_ROOT"]!
 let transport = URL(fileURLWithPath: root).appendingPathComponent(a.id + ".transport")
 let nativeReports = try String(contentsOf: transport, encoding: .utf8)

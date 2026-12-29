@@ -66,7 +66,9 @@ final class PhoneControlView: NSView {
     var onLockStateChanged: ((DeviceLockState) -> Void)?
 
     private var canSendWindowInput: Bool {
-        isKeyboardTarget && !isBackendNoticeVisible && binding.acceptsEvents(isKeyWindow: window?.isKeyWindow == true)
+        // A local Return or another Cmd-V must not queue behind a pending paste.
+        if textDispatch != nil && activeShortcut == .paste { return false }
+        return isKeyboardTarget && !isBackendNoticeVisible && binding.acceptsEvents(isKeyWindow: window?.isKeyWindow == true)
             && connectionStatus == .connected
             && (usbSelected ? usbInput?.isKeyboardReady == true : input?.isBluetoothReady == true)
     }
@@ -356,31 +358,58 @@ final class PhoneControlView: NSView {
         }
     }
 
-    func sendText(_ text: String, completion: @escaping (Result<Void, Error>) -> Void) {
+    enum TextAction {
+        case keyboard, usbPaste, usbCopy
+    }
+
+    var canTransferText: Bool {
+        guard isKeyboardTarget, !isBackendNoticeVisible, activeShortcut == nil, textDispatch == nil,
+              let device, binding.isDeviceBound else { return false }
+        return ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen)
+    }
+
+    func sendText(_ text: String, action: TextAction = .keyboard,
+                  completion: @escaping (Result<Void, Error>) -> Void) {
         refreshDevice()
-        guard canSendWindowInput, activeShortcut == nil, let device,
-              lastShortcutState?.available.contains(.enter) == true else {
+        guard !text.isEmpty, canTransferText, window?.isKeyWindow == true, let device else {
             completion(.failure(DeviceError(StringsWorkbench.current.waitingInput))); return
         }
-        let request: TypeTextRequest
-        do { request = try TypeTextRequest(["text": text], language: AppLanguageStore.shared.language) }
-        catch { completion(.failure(error)); return }
+        let shortcut: ControlShortcut = action == .keyboard ? .enter : .paste
+        if action != .usbCopy && (!canSendWindowInput || lastShortcutState?.available.contains(shortcut) != true) {
+            completion(.failure(DeviceError(StringsWorkbench.current.waitingInput))); return
+        }
+        let request: TypeTextRequest?
+        do {
+            request = action == .keyboard ? try TypeTextRequest(["text": text], language: AppLanguageStore.shared.language) : nil
+        } catch {
+            completion(.failure(DeviceError(StringsWorkbench.current.keyboardUnsupported))); return
+        }
         let backend = selectedBackend
+        let route = USBInputController.shared.generation(device.id)
         let input = self.input
         let usbInput = self.usbInput
         let generation = binding.generation
         // USB type() checks for a held or releasing touch itself. Cancelling
         // an idle USB session here starts a release that blocks our own text.
-        if backend == .ble { cancelInteraction() }
+        if backend == .ble && action != .usbCopy { cancelInteraction() }
         let ticket = ControlTextDispatch()
         textDispatch = ticket
-        activeShortcut = .enter
+        activeShortcut = shortcut
         updateShortcutState()
         shortcutQueue.async { [weak self] in
             let result = Result<Void, Error> {
-                guard !ticket.isCancelled, ScreenCaptureManager.shared.isCurrent(device.screen),
-                      USBInputController.shared.selected(device.id) == backend else {
+                let current = {
+                    !ticket.isCancelled && ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen)
+                        && USBInputController.shared.generation(device.id) == route
+                        && USBInputController.shared.selected(device.id) == backend
+                }
+                guard current() else {
                     throw DeviceError(StringsWorkbench.current.disconnected)
+                }
+                guard let request else {
+                    try USBPasteboard.transfer(text, to: device, copyOnly: action == .usbCopy, backend: backend,
+                                               usbInput: usbInput, input: input, current: current)
+                    return
                 }
                 if backend == .usb {
                     guard let usbInput, usbInput.isKeyboardReady else { throw DeviceError(StringsWorkbench.current.waitingInput) }

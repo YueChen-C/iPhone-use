@@ -35,6 +35,7 @@ indirect enum USBXPCValue {
 }
 
 final class USBRemoteXPC {
+    static let maximumFrameBytes = 16_384
     private let socket: AXByteStream
     private var nextID: UInt64 = 1
     private var buffers: [UInt32: Data] = [:]
@@ -65,7 +66,7 @@ final class USBRemoteXPC {
     }
 
     private func frame(_ type: UInt8, flags: UInt8 = 0, stream: UInt32 = 0, data: Data = Data()) throws {
-        guard data.count <= 16384 else { throw AXDTX.Failure("Experimental XPC frame exceeds 16 KiB") }
+        guard data.count <= Self.maximumFrameBytes else { throw AXDTX.Failure("Experimental XPC frame exceeds 16 KiB") }
         try socket.send(AXRSD.frame(type: type, flags: flags, stream: stream, data: data))
     }
 

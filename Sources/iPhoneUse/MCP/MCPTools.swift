@@ -106,6 +106,12 @@ enum MCPToolCatalog {
                     "use_clipboard": ["type": "boolean"],
                 ], required: ["text"]),
             tool(
+                "usb_paste_text", table.toolUSBPasteText,
+                [
+                    "text": ["type": "string", "minLength": 1], "device": device,
+                    "copy_only": ["type": "boolean", "default": false],
+                ], required: ["text"]),
+            tool(
                 "press_key",
                 table.toolPressKey,
                 [
@@ -212,6 +218,7 @@ enum MCPToolCatalog {
             properties["observe"] = ["type": "string", "enum": ["full", "ocr_diff", "none"], "default": "full"]
         }
         var schema: [String: Any] = ["type": "object", "properties": properties, "required": required]
+        if name == "usb_paste_text" { schema["additionalProperties"] = false }
         if name == "keyboard_sequence" {
             schema["anyOf"] = [["required": ["steps"]], ["required": ["actions"]]]
         }
@@ -324,6 +331,14 @@ struct MCPToolRequest {
             var body = try scaled(arguments, ["points"], longEdge: longEdge, language: language)
             body["duration"] = arguments["duration"] ?? 0.3
             return MCPToolRequest(path: "/swipe", body: body)
+        case "usb_paste_text":
+            var body = arguments
+            body.removeValue(forKey: "include_image")
+            body.removeValue(forKey: "observe")
+            let action = try USBPasteTextRequest(body, language: language)
+            return MCPToolRequest(path: "/usb_paste_text", body: withDevice([
+                "text": action.text, "copy_only": action.copyOnly,
+            ], device))
         case "type_text":
             var body: [String: Any] = ["text": arguments["text"] ?? ""]
             for option in TextEntry.textOptions {

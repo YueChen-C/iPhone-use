@@ -608,6 +608,25 @@ final class USBDeviceInput {
     func key(_ name: String, modifiers: [String]) throws {
         try keyboard([USBKeyboardRequest.key(name, modifiers: modifiers)])
     }
+
+    /// Reserve this phone through clipboard verification and the single paste
+    /// stroke. During discovery there are no held keys to cancel on the worker.
+    func paste(prepare: (String, @escaping () -> Bool) throws -> Void) throws {
+        let stroke = try USBKeyboardRequest.key("v", modifiers: ["command"])
+        try withOperation { generation in
+            let active = try current()
+            guard active.supportsKeyboard else { throw USBInputFailure(.unsupported, StringsWorkbench.current.waitingInput) }
+            try checkKeyboardSession(active, generation: generation)
+            try prepare(active.physicalID) { [self] in
+                (try? checkKeyboardSession(active, generation: generation)) != nil
+            }
+            try withKeyboardSession(generation: generation) { session in
+                guard session === active else { throw USBInputFailure(.staleSession, StringsWorkbench.current.textCancelled) }
+                try sendKeyboard([stroke], on: active, generation: generation)
+            }
+        }
+    }
+
     func typeFromKeyboard(_ text: String, modifiers: [String]) -> Bool {
         guard let strokes = try? USBKeyboardRequest.text(text, modifiers: modifiers) else { return false }
         return enqueueKeyboard(strokes)

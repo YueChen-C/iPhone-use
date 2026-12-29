@@ -141,7 +141,7 @@ final class LocalizationTests: XCTestCase {
         let required: Set<String> = [
             "rediscover_pointer",
             "list_devices", "set_input_backend", "screenshot", "get_ax_tree", "ocr_screen", "tap_text", "move_pointer", "adjust_pointer", "click_pointer",
-            "tap", "long_press", "swipe", "type_text", "press_key", "keyboard_sequence", "home", "power", "volume_up", "volume_down", "act",
+            "tap", "long_press", "swipe", "type_text", "usb_paste_text", "press_key", "keyboard_sequence", "home", "power", "volume_up", "volume_down", "act",
             "list_apps", "get_foreground_app", "launch_app", "terminate_app",
         ]
         func names(_ tools: [[String: Any]]) -> Set<String> {
@@ -172,6 +172,14 @@ final class LocalizationTests: XCTestCase {
         // Backend values are protocol tokens, not localized labels or an
         // implicit USB default. Selecting a route is a mutating operation.
         for tools in [enTools, zhTools] {
+            let paste = try XCTUnwrap(tools.first { $0["name"] as? String == "usb_paste_text" })
+            let pasteSchema = try XCTUnwrap(paste["inputSchema"] as? [String: Any])
+            let pasteOptions = try XCTUnwrap(pasteSchema["properties"] as? [String: [String: Any]])
+            XCTAssertEqual(pasteSchema["required"] as? [String], ["text"])
+            XCTAssertEqual(pasteSchema["additionalProperties"] as? Bool, false)
+            XCTAssertEqual(pasteOptions["copy_only"]?["default"] as? Bool, false)
+            XCTAssertEqual(pasteOptions["text"]?["minLength"] as? Int, 1)
+            XCTAssertEqual((paste["annotations"] as? [String: Bool])?["readOnlyHint"], false)
             let backend = try XCTUnwrap(tools.first { $0["name"] as? String == "set_input_backend" })
             let schema = try XCTUnwrap(backend["inputSchema"] as? [String: Any])
             let properties = try XCTUnwrap(schema["properties"] as? [String: [String: Any]])

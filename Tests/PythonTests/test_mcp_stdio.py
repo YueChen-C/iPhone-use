@@ -40,6 +40,9 @@ class MockApp(BaseHTTPRequestHandler):
         elif self.path.startswith("/screenshot?"):
             if self.server.before_screenshot and "stability=1" not in self.path:
                 self.server.before_screenshot(self.path)
+            if self.server.fail_screenshot:
+                self.send(503, b'{"error":"capture failed"}')
+                return
             device = parse_qs(urlsplit(self.path).query)["device"][0]
             headers = {"Content-Type": "image/jpeg", "X-Device": device,
                        "X-Image-Width": "500", "X-Image-Height": "1000"}
@@ -55,6 +58,18 @@ class MockApp(BaseHTTPRequestHandler):
         self.server.events.append(("POST", self.path, body))
         if self.server.before_post:
             self.server.before_post(body)
+        if self.path == "/usb_paste_text":
+            if self.server.fail_actions:
+                self.send(503, json.dumps({"error": "paste unconfirmed", "code": "usb_paste_failed",
+                                           "clipboardVerified": True, "mayHaveExecuted": True,
+                                           "uiVerified": False, "replayAllowed": False}).encode())
+            else:
+                receipt = {"ok": True, "device": body["device"], "clipboardVerified": True,
+                           "pasteRequested": not body["copy_only"], "uiVerified": False, "replayAllowed": False}
+                if not body["copy_only"]:
+                    receipt["keyboardBackend"] = "ble"
+                self.send(200, json.dumps(receipt).encode())
+            return
         if self.path == "/match" and not self.server.fail_actions:
             self.send(200, json.dumps({"matched": {body["device"]: "host-2"},
                                        "matching": {"phase": "matched", "rediscover": True},
@@ -107,6 +122,7 @@ class MCPStdioTests(unittest.TestCase):
         self.server.events = []
         self.server.stability_events = []
         self.server.fail_actions = False
+        self.server.fail_screenshot = False
         self.server.supports_rediscovery = False
         self.server.act_failure = None
         self.server.language = "en"
@@ -243,9 +259,52 @@ class MCPStdioTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=15,
             )
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertIn("25 tools", process.stdout)
+        self.assertIn("26 tools", process.stdout)
         # The checker's initialize fetches /config; tools/list reuses the value.
         self.assertEqual(self.server.events, [("GET", "/config")])
+
+    def test_usb_paste_text_preserves_unicode_device_and_receipt_with_or_without_observation(self):
+        self.server.devices.append({"id": "phone-2", "name": "Second", "bluetooth": False})
+        text = "中文，测试！USB 123？🙂\n第二行：你好。👩🏽‍💻e\u0301"
+        pasted, copied = self.exchange([
+            ("usb_paste_text", {"text": text, "device_id": "First"}),
+            ("usb_paste_text", {"text": text, "device": "phone-2", "copy_only": True, "observe": "none"}),
+        ])
+        self.assertEqual([block["type"] for block in pasted["content"]], ["text", "image", "text"])
+        receipt = json.loads(pasted["content"][0]["text"])
+        self.assertTrue(receipt["pasteRequested"])
+        self.assertFalse(receipt["uiVerified"])
+        self.assertEqual(receipt["keyboardBackend"], "ble")
+        self.assertEqual(len(copied["content"]), 1)
+        self.assertFalse(json.loads(copied["content"][0]["text"])["pasteRequested"])
+        self.assertEqual(self.server.events, [
+            ("GET", "/config"), ("GET", "/devices"),
+            ("POST", "/usb_paste_text", {"device": "phone-1", "text": text, "copy_only": False}),
+            ("GET", "/screenshot?maxEdge=1000&device=phone-1&ocr=1"), ("GET", "/devices"),
+            ("POST", "/usb_paste_text", {"device": "phone-2", "text": text, "copy_only": True}),
+        ])
+
+    def test_usb_paste_text_validates_before_dispatch_and_never_replays_uncertain_actions(self):
+        invalid = [{"text": ""}, {"text": "字" * 6000}, {"text": "x", "device": " "},
+                   {"text": "x", "copy_only": 1}, {"text": "x", "copy_only": "false"},
+                   {"text": "x", "press_enter": True}, {"text": "x", "use_clipboard": True}]
+        self.assertTrue(all(r["isError"] for r in self.exchange([("usb_paste_text", args) for args in invalid])))
+        self.assertEqual(self.server.events, [("GET", "/config")])
+        call = ("usb_paste_text", {"text": "中文！"})
+        self.server.fail_actions = True
+        failed = self.exchange([call])[0]
+        self.assertTrue(failed["isError"])
+        error = json.loads(failed["content"][0]["text"])
+        self.assertTrue(error["clipboardVerified"] and error["mayHaveExecuted"])
+        self.assertFalse(error["replayAllowed"])
+        self.assertFalse(self.server.stability_events)
+        self.server.fail_actions = False
+        self.server.fail_screenshot = True
+        observed = self.exchange([call])[0]
+        self.assertTrue(observed["isError"])
+        self.assertTrue(json.loads(observed["content"][0]["text"])["pasteRequested"])
+        self.assertIn("capture failed", observed["content"][1]["text"])
+        self.assertEqual([e[1] for e in self.server.events if e[0] == "POST"], ["/usb_paste_text"] * 2)
 
     def test_phone_buttons_use_dedicated_routes_and_never_replay_failures(self):
         names = ["home", "power", "volume_up", "volume_down"]
@@ -718,7 +777,7 @@ class MCPStdioTests(unittest.TestCase):
         self.assertIn("控制真实 iPhone", replies[0]["result"]["instructions"])
         tools = replies[1]["result"]["tools"]
         # Tool and parameter names are the client contract and stay English.
-        self.assertEqual(len(tools), 25)
+        self.assertEqual(len(tools), 26)
         backend = next(tool for tool in tools if tool["name"] == "set_input_backend")
         self.assertEqual(backend["inputSchema"]["required"], ["backend"])
         self.assertEqual(backend["inputSchema"]["properties"]["backend"]["enum"], ["ble", "usb"])

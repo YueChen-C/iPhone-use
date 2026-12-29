@@ -295,7 +295,7 @@ final class MCPOCRTests: XCTestCase {
 final class MCPKeyboardAliasTests: XCTestCase {
     func testEveryToolAdvertisesDeviceAliasAndOriginalWins() throws {
         let tools = MCPToolCatalog.tools(for: .en)
-        XCTAssertEqual(tools.count, 25)
+        XCTAssertEqual(tools.count, 26)
         for tool in tools {
             let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
             let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
@@ -324,6 +324,7 @@ final class MCPKeyboardAliasTests: XCTestCase {
         }
         let cases: [(String, [String: Any])] = [
             ("rediscover_pointer", [:]),
+            ("usb_paste_text", ["text": "中文，测试！"]),
             ("move_pointer", ["x": 1, "y": 2]), ("adjust_pointer", ["dx": 0, "dy": 0]),
             ("click_pointer", [:]), ("tap", ["x": 1, "y": 2]), ("long_press", ["x": 1, "y": 2]),
             ("swipe", ["points": [["x": 0, "y": 0], ["x": 1, "y": 1]]]),

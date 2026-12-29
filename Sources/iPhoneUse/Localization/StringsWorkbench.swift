@@ -46,6 +46,20 @@ struct StringsWorkbench: LocalizedTable {
     let removeDeviceCard: String
     let textInput: String
     let send: String
+    let usbPaste: String
+    let usbCopy: String
+    let usbCopyHint: String
+    let usbCopied: String
+    let usbPasteHint: String
+    let usbPasteWorking: String
+    let usbPasteRequested: String
+    let usbPasteUnavailable: String
+    let usbPasteIdentity: String
+    let usbPasteTooLarge: String
+    let usbPasteUnconfirmed: String
+    let usbPasteBusy: String
+    let usbPasteKeyUnconfirmed: String
+    let keyboardUnsupported: String
     let pasteHint: String
     let ai: String
     let api: String
@@ -81,7 +95,21 @@ struct StringsWorkbench: LocalizedTable {
         recordingDestinationBusy: "另一段录制正在使用此保存位置。", recordingEncodingFailed: "无法完成视频编码。",
         independent: "独立窗口", expand: "扩大",
         closeIndependent: "关闭小窗口", removeDeviceCard: "移除设备卡片",
-        textInput: "文本输入", send: "发送文本", pasteHint: "手机端粘贴发送 Cmd-V，不读取 Mac 剪贴板。",
+        textInput: "文本输入", send: "发送文本",
+        usbPaste: "USB 原文粘贴", usbCopy: "USB 复制到手机",
+        usbCopyHint: "原文会覆盖 iPhone 剪贴板。复制后，请在手机输入框中点“粘贴”。",
+        usbCopied: "原文已复制到 iPhone，请在手机输入框中点“粘贴”。",
+        usbPasteHint: "USB 原文粘贴会覆盖 iPhone 剪贴板。若手机提示，请确认粘贴。",
+        usbPasteWorking: "正在通过 USB 写入 iPhone 剪贴板…",
+        usbPasteRequested: "原文已写入 iPhone 剪贴板，已请求粘贴。请查看手机并按提示允许粘贴。",
+        usbPasteUnavailable: "USB 剪贴板不可用。请检查设备信任、开发者模式和兼容的开发者镜像。",
+        usbPasteIdentity: "无法确认 USB 设备身份，请重新检查所选 iPhone。",
+        usbPasteTooLarge: "原文超过 USB 单次传输上限，请缩短后再粘贴。",
+        usbPasteUnconfirmed: "无法核实 iPhone 剪贴板内容，请检查手机后再继续。",
+        usbPasteBusy: "这台 iPhone 正在传输原文，请等待完成。",
+        usbPasteKeyUnconfirmed: "原文已复制到 iPhone，粘贴按键结果未知。请检查输入框。",
+        keyboardUnsupported: "键盘无法输入部分字符。请用“USB 原文粘贴”传输完整文本。",
+        pasteHint: "发送 ⌘V，粘贴 iPhone 剪贴板中已有的内容。",
         ai: "AI 接入", api: "脚本与 API", mcpHint: "通过外部 MCP 客户端使用截图、点击、滑动与输入工具。", local: "HTTP 仅监听本机回环地址",
         disconnected: "USB 已断开 · 等待原设备", waitingInput: "输入尚未就绪", usbPicture: "USB 画面", noMatches: "没有匹配的设备",
         textSent: "文本已发送", textCancelled: "本次输入已取消，草稿已保留；部分内容可能已输入，请先核对手机。",
@@ -115,7 +143,20 @@ struct StringsWorkbench: LocalizedTable {
         recordingEncodingFailed: "The video could not be encoded.",
         independent: "Separate window", expand: "Expand", closeIndependent: "Close separate window",
         removeDeviceCard: "Remove device card", textInput: "Text input", send: "Send text",
-        pasteHint: "Phone paste sends Cmd-V; it does not read the Mac clipboard.", ai: "AI connection",
+        usbPaste: "Paste via USB", usbCopy: "Copy via USB",
+        usbCopyHint: "Replaces the iPhone clipboard. Tap Paste in the text field on the phone after copying.",
+        usbCopied: "Text copied to iPhone. Tap Paste in the text field on the phone.",
+        usbPasteHint: "USB paste replaces the iPhone clipboard. Allow paste on the phone if prompted.",
+        usbPasteWorking: "Writing to the iPhone clipboard over USB…",
+        usbPasteRequested: "Text copied to iPhone. Paste requested. Check the phone and allow paste if prompted.",
+        usbPasteUnavailable: "USB clipboard unavailable. Check device trust, Developer Mode and the developer disk image.",
+        usbPasteIdentity: "USB identity unconfirmed. Check the selected iPhone.",
+        usbPasteTooLarge: "Text exceeds the USB transfer limit. Shorten it and paste again.",
+        usbPasteUnconfirmed: "Could not verify the iPhone clipboard. Check the phone before continuing.",
+        usbPasteBusy: "A text transfer to this iPhone is in progress. Wait for it to finish.",
+        usbPasteKeyUnconfirmed: "Text copied to iPhone. Paste shortcut delivery is uncertain. Check the field.",
+        keyboardUnsupported: "Some characters cannot be typed. Use Paste via USB to transfer the full text.",
+        pasteHint: "Send ⌘V to paste the current iPhone clipboard.", ai: "AI connection",
         api: "Scripts & API", mcpHint: "Use screenshots, taps, swipes and text through an external MCP client.",
         local: "HTTP listens on loopback only", disconnected: "USB disconnected · Waiting for original device",
         waitingInput: "Input not ready", usbPicture: "USB display", noMatches: "No matching devices",

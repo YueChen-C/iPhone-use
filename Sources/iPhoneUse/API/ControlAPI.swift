@@ -59,6 +59,8 @@ enum ControlAPI {
                 return status()
             case ("GET", "/devices"):
                 return deviceList()
+            case ("POST", "/usb_paste_text"):
+                return USBPasteTextRequest.response(request, perform: USBPasteTextRequest.perform)
             case ("POST", "/input/backend"):
                 guard let raw = body["backend"] as? String, let backend = InputBackendKind(rawValue: raw) else {
                     return .error("backend must be ble or usb")
@@ -173,7 +175,7 @@ enum ControlAPI {
     private static func waitForWake(request: HTTPRequest, deviceQuery: String?, wasSuspended: Bool) {
         let deadline = wakeWindow.deadline(wasSuspended: wasSuspended, now: ProcessInfo.processInfo.systemUptime)
         guard ProcessInfo.processInfo.systemUptime < deadline else { return }
-        let screenPaths: Set<String> = ["/devices", "/status", "/", "/screenshot", "/ocr"]
+        let screenPaths: Set<String> = ["/devices", "/status", "/", "/screenshot", "/ocr", "/usb_paste_text"]
         let controlPaths: Set<String> = [
             "/move", "/tap", "/tap_text", "/swipe", "/type", "/key", "/home", "/power", "/volume_up", "/volume_down", "/nudge", "/act",
         ]

@@ -31,6 +31,7 @@ struct StringsMCP: LocalizedTable {
     let toolLongPress: String
     let toolSwipe: String
     let toolTypeText: String
+    let toolUSBPasteText: String
     let toolPressKey: String
     let toolKeyboardSequence: String
     let toolHome: String
@@ -94,7 +95,9 @@ struct StringsMCP: LocalizedTable {
         toolLongPress: "长按某个点，例如打开上下文菜单。",
         toolSwipe: "沿至少两个点的有序路径持续拖动，直到最后一个点才抬起。默认使用最新截图像素；normalized=true 时每轴使用 0...1000。",
         toolTypeText:
-            "通过蓝牙键盘输入 ASCII 或中文（中文转拼音并以空格选择首个候选词）。clear_before 先全选清空；commit_ime 在文字后按空格提交输入法候选词；press_enter 最后按回车；submit 提交/发送文字（中文自动 commit 候选词并按回车提交，避免文字停留在输入框）；ensure_chinese_ime 使用屏幕 OCR 尝试切换中文输入法。",
+            "通过当前键盘输入 ASCII 或汉字拼音。clear_before 先全选清空，commit_ime 追加空格，press_enter 或 submit 追加回车，ensure_chinese_ime 尝试切换中文输入法。use_clipboard 使用 Mac 剪贴板。要保留全角标点和 Emoji，请使用 usb_paste_text。",
+        toolUSBPasteText:
+            "通过 USB 覆盖并核对目标 iPhone 剪贴板，原样传输中文、全角标点、换行和 Emoji。默认用当前蓝牙或 USB 键盘发送一次 ⌘V，请先聚焦输入框。copy_only=true 只复制，无需键盘。需要信任连接、开发者模式和兼容 DDI，可关闭 USB 触控。iOS 可能要求允许粘贴，请核对输入框，避免重复操作。",
         toolPressKey:
             "按下按键，可带修饰键。按键：enter、escape、backspace、tab、space、up、down、left、right 或单个字符。修饰键：cmd、shift、alt、ctrl。cmd+space 打开聚焦搜索。",
         toolKeyboardSequence:
@@ -161,7 +164,9 @@ struct StringsMCP: LocalizedTable {
         toolSwipe:
             "Drag continuously through an ordered path of at least two points, keeping contact until the last point. Coordinates default to pixels of the latest screenshot; normalized=true uses 0...1000 per axis.",
         toolTypeText:
-            "Type ASCII or Chinese with the Bluetooth keyboard (Hanzi becomes pinyin and selects the first candidate). clear_before selects all and deletes first; commit_ime presses space after text; press_enter presses enter last; submit commits IME candidate and presses enter to send/submit text atomically; ensure_chinese_ime uses screen OCR to attempt switching to a Chinese IME.",
+            "Type ASCII or Chinese via Pinyin on the selected keyboard. clear_before selects and deletes, commit_ime adds Space, press_enter or submit adds Return, and ensure_chinese_ime attempts a Chinese IME switch. use_clipboard uses the Mac clipboard. Use usb_paste_text for full-width punctuation and emoji.",
+        toolUSBPasteText:
+            "Replace and verify the iPhone clipboard over USB with exact Unicode text including Chinese, full-width punctuation, line breaks and emoji. Focus the field first. Sends one ⌘V via the selected Bluetooth or USB keyboard. Set copy_only=true to copy without a keyboard. Requires trust, Developer Mode and a compatible DDI. USB Touch is optional. iOS may prompt for paste permission. Check the field before repeating.",
         toolPressKey:
             "Press a key, optionally with modifiers. Keys: enter, escape, backspace, tab, space, up, down, left, right, or a character. Modifiers: cmd, shift, alt, ctrl. cmd+space opens Spotlight.",
         toolKeyboardSequence:

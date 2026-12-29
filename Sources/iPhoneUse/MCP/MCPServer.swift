@@ -134,7 +134,7 @@ enum MCPServer {
                 actions = action.map { [.request($0)] } ?? []
             }
             return try MCPAccess.withService(port: base.port ?? 7390, language: language) {
-                let fresh = name == "list_devices" || name == "rediscover_pointer"
+                let fresh = name == "list_devices" || name == "rediscover_pointer" || name == "usb_paste_text"
                 let usedCache = !fresh && devicesCache.isValid(origin: base.absoluteString)
                 let data = try devicesCache.load(origin: base.absoluteString, fresh: fresh) {
                     try client.get("/devices").0
@@ -170,6 +170,7 @@ enum MCPServer {
                         return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
                     }
                     var priorInput = false
+                    var receipt: [String: String]?
                     for (index, action) in actions.enumerated() {
                         do {
                             switch action {
@@ -178,7 +179,10 @@ enum MCPServer {
                             case .request(let request):
                                 var body = request.body
                                 body["device"] = device
-                                try client.post(request.path, body)
+                                let response = try client.post(request.path, body)
+                                if name == "usb_paste_text" {
+                                    receipt = ["type": "text", "text": String(decoding: response, as: UTF8.self)]
+                                }
                                 priorInput = true
                             }
                         } catch {
@@ -196,7 +200,7 @@ enum MCPServer {
                         || (name == "keyboard_sequence" && arguments["include_image"] as? Bool == false
                             && arguments["observe"] == nil)
                     {
-                        return ["content": [["type": "text", "text": "{\"ok\":true}"]]]
+                        return ["content": [receipt ?? ["type": "text", "text": "{\"ok\":true}"]]]
                     }
                     if !actions.isEmpty {
                         // Keep the device lock through settling and final observation.
@@ -212,10 +216,19 @@ enum MCPServer {
                             return hash.isEmpty ? nil : hash
                         }
                     }
-                    if observe == "ocr_diff" {
-                        return try screenshot(device, includeImage: false, diff: true)
+                    do {
+                        var result = try screenshot(device, includeImage: includeImage, diff: observe == "ocr_diff")
+                        if let receipt, var content = result["content"] as? [[String: Any]] {
+                            content.insert(receipt, at: 0)
+                            result["content"] = content
+                        }
+                        return result
+                    } catch {
+                        // The clipboard action has already completed. Keep its
+                        // delivery evidence even when final observation fails.
+                        guard let receipt else { throw error }
+                        return ["content": [receipt, ["type": "text", "text": String(describing: error)]], "isError": true]
                     }
-                    return try screenshot(device, includeImage: includeImage)
                 }
             }
         } catch {
@@ -387,7 +400,7 @@ enum MCPAPIError {
     static func error(_ data: Data, status: Int, language: AppLanguage) -> MCPServer.MCPError {
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let message = body?["error"] as? String ?? "HTTP \(status)"
-        if body?["code"] as? String == "app_management_failed", let body,
+        if let body, let code = body["code"] as? String, ["app_management_failed", "usb_paste_failed"].contains(code),
            let encoded = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) {
             return MCPServer.MCPError(String(decoding: encoded, as: UTF8.self), details: body)
         }
