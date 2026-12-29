@@ -181,7 +181,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     private var listFingerprint = ""
     private var refreshGate = WorkbenchRefreshGate()
     private var message = ""
-    private var textBusyIDs: Set<String> = []
+    private var textInFlight: [String: PhoneControlView.TextAction] = [:]
     private struct PointerCheck {
         let token = UUID()
         let target: PointerRecalibrationTarget
@@ -225,7 +225,6 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     private let deviceDetail = WorkbenchStyle.label(size: 10, secondary: true)
     private let captureTitle = WorkbenchStyle.label(size: 10, secondary: true)
     private let inputReady = WorkbenchStyle.label(size: 9, secondary: true)
-    private let textHint = WorkbenchStyle.label(size: 9, secondary: true)
     private let controlHint = WorkbenchStyle.label(size: 9, secondary: true)
     private let aiCard = WorkbenchHelpCard(frame: .zero)
     private let textBackground = WorkbenchRoundedSurface()
@@ -254,6 +253,8 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     private let api = WorkbenchActionButton()
     private let guide = WorkbenchActionButton()
     private let send = WorkbenchActionButton()
+    private let usbPaste = WorkbenchActionButton()
+    private var usbTextAction: PhoneControlView.TextAction = .usbCopy
     private let paste = WorkbenchActionButton()
     private let text = NSTextField()
     private var shortcutButtons: [ControlShortcut: WorkbenchActionButton] = [:]
@@ -291,7 +292,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             selectedTitle, targetHint, targetChip, deviceDetail, captureTitle, connection, status,
             backendTitle, backend, backendHelp, recalibrateButton, recalibrationStatus, controlsTitle, inputReady, controlHint,
             manageApps,
-            textTitle, textHint, textBackground, text, send, paste, help, aiCard, inspectorRule,
+            textTitle, textBackground, text, send, usbPaste, paste, help, aiCard, inspectorRule,
         ].forEach(inspector.addSubview)
         listScroll.documentView = listDocument
         listScroll.hasVerticalScroller = true
@@ -385,12 +386,19 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         send.appearanceStyle = .solid
         send.symbolName = "arrow.right"
         send.font = .systemFont(ofSize: 10)
+        usbPaste.appearanceStyle = .outline
+        usbPaste.symbolName = "cable.connector"
+        usbPaste.font = .systemFont(ofSize: 10)
+        usbPaste.setAccessibilityIdentifier("workbench-usb-paste")
         paste.appearanceStyle = .plain
         paste.symbolName = "doc.on.clipboard"
         paste.font = .systemFont(ofSize: 10)
-        paste.alignment = .left
         api.invoke = { [weak self] in self?.showInfo(.api) }
-        send.invoke = { [weak self] in self?.sendText() }
+        send.invoke = { [weak self] in self?.sendText(.keyboard) }
+        usbPaste.invoke = { [weak self] in
+            guard let self else { return }
+            self.sendText(self.usbTextAction)
+        }
         paste.invoke = { [weak self] in self?.perform(.paste) }
         let shortcuts: [ControlShortcut] = [.home, .search, .power, .volumeDown, .volumeUp, .enter, .inputMethod]
         for shortcut in shortcuts {
@@ -643,9 +651,24 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         manageApps.isEnabled = appManagementTarget != nil
         manageApps.drawsDisabledAsReady = preview && state.selected?.connected == true
         if let manager = appManager?.view { manager.setConnected(liveDevices[manager.deviceID] != nil) }
-        paste.isEnabled = available.contains(.paste)
-        send.isEnabled =
-            available.contains(.enter) && !text.stringValue.isEmpty && !textBusyIDs.contains(state.selectedID ?? "")
+        let pending = state.selectedID.flatMap { textInFlight[$0] }
+        let hasDraft = !text.stringValue.isEmpty && pending == nil
+        paste.isEnabled = available.contains(.paste) && pending == nil
+        send.isEnabled = available.contains(.enter) && hasDraft
+        let canPaste = preview ? state.selected?.shortcuts.contains(.paste) == true : available.contains(.paste)
+        let transferring = pending == .usbPaste || pending == .usbCopy
+        if let pending, transferring {
+            usbTextAction = pending
+        } else if pending == nil {
+            usbTextAction = canPaste ? .usbPaste : .usbCopy
+        }
+        let copyOnly = usbTextAction == .usbCopy
+        let hint = copyOnly ? t.usbCopyHint : t.usbPasteHint
+        usbPaste.title = copyOnly ? t.usbCopy : t.usbPaste
+        usbPaste.setAccessibilityLabel(usbPaste.title)
+        usbPaste.toolTip = hint
+        help.stringValue = transferring ? t.usbPasteWorking : hint
+        usbPaste.isEnabled = targetReady && hasDraft && currentController?.controlView.canTransferText == true
         footer.stringValue =
             message.isEmpty
             ? (preview
@@ -789,27 +812,35 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         controller.controlView.performShortcut(shortcut)
     }
 
-    private func sendText() {
-        guard send.isEnabled, let id = state.selectedID, let controller = controllers[id] else { return }
+    private func sendText(_ action: PhoneControlView.TextAction) {
+        guard action == .keyboard ? send.isEnabled : usbPaste.isEnabled,
+              let id = state.selectedID, let controller = controllers[id], textInFlight[id] == nil else { return }
         let value = text.stringValue
         let draftRevision = draftRevisions[id, default: 0]
-        textBusyIDs.insert(id)
+        textInFlight[id] = action
+        if action != .keyboard { message = StringsWorkbench.current.usbPasteWorking }
         window?.makeFirstResponder(controller.controlView)
         render()
-        controller.controlView.sendText(value) { [weak self] result in
+        controller.controlView.sendText(value, action: action) { [weak self] result in
             guard let self else { return }
-            self.textBusyIDs.remove(id)
+            self.textInFlight.removeValue(forKey: id)
             switch result {
             case .success:
                 // Do not clear a newer draft, even if it happens to contain
                 // exactly the same text as the request that just completed.
-                if self.draftRevisions[id, default: 0] == draftRevision, self.drafts[id] == value {
+                if action == .keyboard, self.draftRevisions[id, default: 0] == draftRevision, self.drafts[id] == value {
                     self.drafts[id] = ""
                     self.draftRevisions[id, default: 0] &+= 1
                     if self.state.selectedID == id, self.text.stringValue == value { self.text.stringValue = "" }
                 }
                 if self.state.selectedID == id {
-                    self.message = "\(StringsWorkbench.current.textSent) · \(self.cards[id]?.deviceName ?? id)"
+                    let table = StringsWorkbench.current
+                    let feedback = switch action {
+                    case .keyboard: table.textSent
+                    case .usbPaste: table.usbPasteRequested
+                    case .usbCopy: table.usbCopied
+                    }
+                    self.message = "\(feedback) · \(self.cards[id]?.deviceName ?? id)"
                 }
             case .failure(let error):
                 if self.state.selectedID == id {
@@ -958,8 +989,6 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         controlHint.stringValue = zh ? "当前设备" : "Current device"
         controlHint.alignment = .right
         inputReady.alignment = .right
-        textHint.stringValue = zh ? "发送至当前设备" : "Send to current device"
-        textHint.alignment = .right
         aiCard.heading.stringValue = zh ? "让 AI 接入你的 iPhone" : "Connect AI to your iPhone"
         aiCard.body.stringValue =
             zh
@@ -1003,7 +1032,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         backend.setLabel(zh ? "USB Touch · 实验性" : "USB Touch · Exp.", forSegment: 1)
         send.title = t.send
         paste.title = zh ? "手机端粘贴" : "Paste on phone"
-        help.stringValue = t.pasteHint
+        paste.toolTip = t.pasteHint
         for (shortcut, button) in shortcutButtons {
             button.title = zh && shortcut == .home ? "主屏幕" : shortcut.title
             button.toolTip = shortcut.help
@@ -1146,11 +1175,12 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         manageApps.frame = NSRect(x: 22, y: 524 + controlsOffset, width: inner, height: 34)
         let textOffset = controlsOffset + 86
         textTitle.frame = NSRect(x: 22, y: 498 + textOffset, width: 120, height: 20)
-        textHint.frame = NSRect(x: 162, y: 500 + textOffset, width: iw - 184, height: 18)
+        let pasteWidth = paste.requiredContentWidth
+        paste.frame = NSRect(x: iw - 14 - pasteWidth, y: 495 + textOffset, width: pasteWidth, height: 26)
         textBackground.frame = NSRect(x: 22, y: 525 + textOffset, width: inner, height: 65)
         text.frame = NSRect(x: 33, y: 537 + textOffset, width: inner - 22, height: 44)
-        paste.frame = NSRect(x: 10, y: 598 + textOffset, width: 150, height: 30)
-        let sendWidth = max(79, send.requiredContentWidth)
+        let sendWidth = max(106, send.requiredContentWidth)
+        usbPaste.frame = NSRect(x: 22, y: 598 + textOffset, width: inner - 8 - sendWidth, height: 31)
         send.frame = NSRect(x: iw - 22 - sendWidth, y: 598 + textOffset, width: sendWidth, height: 31)
         help.frame = NSRect(x: 22, y: 639 + textOffset, width: inner, height: 35)
         aiCard.frame = NSRect(x: 22, y: max(710 + textOffset, inspector.bounds.height - 135), width: inner, height: 114)

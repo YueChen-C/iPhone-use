@@ -1031,6 +1031,24 @@ extension DeviceInput {
         queue.sync { press(KeyboardMap.Stroke(code: code, modifiers: mask)) }
     }
 
+    /// Keep clipboard preparation and Cmd-V together on this host's input queue.
+    func paste(prepare: (@escaping () -> Bool) throws -> Void) throws {
+        guard let code = KeyboardMap.code(for: "v"), let command = KeyboardMap.modifierBit(for: "command") else {
+            throw InputError.unknownKey("v")
+        }
+        discardPendingMotion()
+        try queue.sync {
+            try requireIdlePointer()
+            let ready = { [self] in
+                !isRetired && inputIsAllowed() && reportReadiness(.keyboard, host, session)
+            }
+            guard ready() else { throw DeviceError(StringsWorkbench.current.waitingInput) }
+            try prepare(ready)
+            guard ready() else { throw DeviceError(StringsWorkbench.current.textCancelled) }
+            press(KeyboardMap.Stroke(code: code, modifiers: command))
+        }
+    }
+
     func consumer(_ usage: UInt16) {
         discardPendingMotion()
         queue.sync {

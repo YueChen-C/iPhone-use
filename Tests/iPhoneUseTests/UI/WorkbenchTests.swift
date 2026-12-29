@@ -317,9 +317,11 @@ final class WorkbenchStateTests: XCTestCase {
 
     func testUnboundPhoneTextIsRefusedSynchronouslyWithoutServiceWork() {
         let view = PhoneControlView(deviceID: "not-a-device", frame: .zero)
-        var outcome: Result<Void, Error>?
-        view.sendText("hello") { outcome = $0 }
-        guard case .failure = outcome else { return XCTFail("unbound view must refuse input") }
+        for action in [PhoneControlView.TextAction.keyboard, .usbPaste, .usbCopy] {
+            var outcome: Result<Void, Error>?
+            view.sendText("hello", action: action) { outcome = $0 }
+            guard case .failure = outcome else { return XCTFail("unbound view must refuse input") }
+        }
         XCTAssertFalse(view.isRendering)
         view.isKeyboardTarget = false
         XCTAssertFalse(view.acceptsLocalKeyEquivalents)
@@ -737,6 +739,28 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertEqual(root.subviews.filter { $0 is NSScrollView }.count, 1)
         XCTAssertTrue(root.subviews.allSatisfy { $0.frame.maxX <= root.bounds.maxX + 1 })
     }
+
+    func testUSBTextActionUsesKeyboardReadinessOnEitherBackendAndFitsBesideSend() throws {
+        _ = NSApplication.shared
+        let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
+        let table = StringsWorkbench.current
+        for backend in [InputBackendKind.ble, .usb] {
+            for ready in [true, false] {
+                root.loadPreview([WorkbenchDevice(id: "a", name: "Phone", connected: true, backend: backend,
+                    status: "sample", shortcuts: ready ? [.paste, .enter] : [])])
+                renderLayout(root)
+                let buttons = descendants(root).compactMap { $0 as? WorkbenchActionButton }
+                let transfer = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-paste" })
+                let send = try XCTUnwrap(buttons.first { $0.title == table.send })
+                XCTAssertEqual(transfer.title, ready ? table.usbPaste : table.usbCopy)
+                XCTAssertEqual(transfer.toolTip, ready ? table.usbPasteHint : table.usbCopyHint)
+                XCTAssertFalse(transfer.isEnabled, "Preview must not start a USB worker")
+                XCTAssertLessThan(transfer.frame.maxX, send.frame.minX)
+                XCTAssertGreaterThanOrEqual(transfer.frame.width, transfer.requiredContentWidth)
+            }
+        }
+    }
+
     func testMinimumHeightInspectorScrollsToAllControlsAndShortcutsHaveRoom() {
         _ = NSApplication.shared
         let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
