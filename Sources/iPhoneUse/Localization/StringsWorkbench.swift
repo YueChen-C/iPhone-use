@@ -57,6 +57,8 @@ struct StringsWorkbench: LocalizedTable {
     let usbPasteIdentity: String
     let usbPasteTooLarge: String
     let usbPasteUnconfirmed: String
+    let usbPasteBusy: String
+    let usbPasteKeyUnconfirmed: String
     let keyboardUnsupported: String
     let pasteHint: String
     let ai: String
@@ -103,7 +105,9 @@ struct StringsWorkbench: LocalizedTable {
         usbPasteUnavailable: "USB 剪贴板不可用。请检查设备信任、开发者模式和兼容的开发者镜像。",
         usbPasteIdentity: "无法确认 USB 设备身份，请重新检查所选 iPhone。",
         usbPasteTooLarge: "原文超过 USB 单次传输上限，请缩短后再粘贴。",
-        usbPasteUnconfirmed: "无法核实 iPhone 剪贴板内容。请检查手机，草稿已保留。",
+        usbPasteUnconfirmed: "无法核实 iPhone 剪贴板内容，请检查手机后再继续。",
+        usbPasteBusy: "这台 iPhone 正在传输原文，请等待完成。",
+        usbPasteKeyUnconfirmed: "原文已复制到 iPhone，粘贴按键结果未知。请检查输入框。",
         keyboardUnsupported: "键盘无法输入部分字符。请用“USB 原文粘贴”传输完整文本。",
         pasteHint: "发送 ⌘V，粘贴 iPhone 剪贴板中已有的内容。",
         ai: "AI 接入", api: "脚本与 API", mcpHint: "通过外部 MCP 客户端使用截图、点击、滑动与输入工具。", local: "HTTP 仅监听本机回环地址",
@@ -148,7 +152,9 @@ struct StringsWorkbench: LocalizedTable {
         usbPasteUnavailable: "USB clipboard unavailable. Check device trust, Developer Mode and the developer disk image.",
         usbPasteIdentity: "USB identity unconfirmed. Check the selected iPhone.",
         usbPasteTooLarge: "Text exceeds the USB transfer limit. Shorten it and paste again.",
-        usbPasteUnconfirmed: "Could not verify the iPhone clipboard. Check the phone. Your draft was kept.",
+        usbPasteUnconfirmed: "Could not verify the iPhone clipboard. Check the phone before continuing.",
+        usbPasteBusy: "A text transfer to this iPhone is in progress. Wait for it to finish.",
+        usbPasteKeyUnconfirmed: "Text copied to iPhone. Paste shortcut delivery is uncertain. Check the field.",
         keyboardUnsupported: "Some characters cannot be typed. Use Paste via USB to transfer the full text.",
         pasteHint: "Send ⌘V to paste the current iPhone clipboard.", ai: "AI connection",
         api: "Scripts & API", mcpHint: "Use screenshots, taps, swipes and text through an external MCP client.",

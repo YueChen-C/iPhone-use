@@ -11,7 +11,7 @@ enum USBPasteboard {
     typealias Object = [String: Any]
 
     enum Failure: Error, CustomStringConvertible {
-        case unavailable, invalidIdentity, tooLarge, unconfirmed
+        case unavailable, invalidIdentity, tooLarge, unconfirmed, busy, keyboardUnavailable, pasteUnconfirmed
 
         var description: String {
             let strings = StringsWorkbench.current
@@ -20,6 +20,9 @@ enum USBPasteboard {
             case .invalidIdentity: return strings.usbPasteIdentity
             case .tooLarge: return strings.usbPasteTooLarge
             case .unconfirmed: return strings.usbPasteUnconfirmed
+            case .busy: return strings.usbPasteBusy
+            case .keyboardUnavailable: return strings.waitingInput
+            case .pasteUnconfirmed: return strings.usbPasteKeyUnconfirmed
             }
         }
     }
@@ -48,6 +51,13 @@ enum USBPasteboard {
         let client = try USBRemoteXPC(socket: AXTunnelSocket(tunnel: tunnel, port: endpoint, local: 52202))
         try client.ping()
         return client
+    }
+
+    static func validatedBytes(_ text: String) throws -> Data {
+        guard text.utf8.count <= USBRemoteXPC.maximumFrameBytes else { throw Failure.tooLarge }
+        let bytes = Data(text.utf8)
+        _ = try setRequest(bytes)
+        return bytes
     }
 
     static func setRequest(_ bytes: Data) throws -> Request {
@@ -123,9 +133,7 @@ enum USBPasteboardWorker {
     static func write(_ text: String, device: String, isCurrent: @escaping () -> Bool) throws {
         guard let executable = Bundle.main.executableURL else { throw USBPasteboard.Failure.unavailable }
         guard NativeDDIInspection.canonicalUDID(device) == device else { throw USBPasteboard.Failure.invalidIdentity }
-        guard text.utf8.count <= USBRemoteXPC.maximumFrameBytes else { throw USBPasteboard.Failure.tooLarge }
-        let bytes = Data(text.utf8)
-        _ = try USBPasteboard.setRequest(bytes)
+        let bytes = try USBPasteboard.validatedBytes(text)
         guard isCurrent() else { throw DeviceError(StringsWorkbench.current.textCancelled) }
 
         let process = Process(), input = Pipe(), output = Pipe()
@@ -159,11 +167,74 @@ enum USBPasteboardWorker {
             }
             try? writer.close()
         }
-        guard !cancelled, isCurrent() else { throw DeviceError(StringsWorkbench.current.textCancelled) }
+        guard !cancelled, isCurrent() else {
+            if dispatched || writeFailed { throw USBPasteboard.Failure.unconfirmed }
+            throw DeviceError(StringsWorkbench.current.textCancelled)
+        }
         guard completed, process.terminationReason == .exit, process.terminationStatus == 0, dispatched else {
             if dispatched || writeFailed { throw USBPasteboard.Failure.unconfirmed }
             if completed, process.terminationStatus == identityFailure { throw USBPasteboard.Failure.invalidIdentity }
             throw USBPasteboard.Failure.unavailable
+        }
+    }
+}
+
+extension USBPasteboard {
+    // Copy-only requests have no keyboard queue. Reserve the physical phone for
+    // the entire write, readback and shortcut across Workbench and HTTP callers.
+    private static let lock = NSLock()
+    private static var transferring: Set<String> = []
+
+    static func withExclusiveTransfer<T>(on udid: String, perform: () throws -> T) throws -> T {
+        guard lock.withLock({ transferring.insert(udid).inserted }) else { throw Failure.busy }
+        defer { lock.withLock { _ = transferring.remove(udid) } }
+        return try perform()
+    }
+
+    static func transfer(_ text: String, to device: Device, copyOnly: Bool, backend: InputBackendKind,
+                         usbInput: USBDeviceInput?, input: DeviceInput?, current: @escaping () -> Bool) throws {
+        let identities = USBPhysicalIdentity.shared
+        let manager = ScreenCaptureManager.shared
+        guard let udid = try? identities.udid(for: device.id), manager.profileIdentity(for: device.screen) == udid else {
+            throw Failure.invalidIdentity
+        }
+        let samePhone = {
+            current() && manager.profileIdentity(for: device.screen) == udid && identities.knownUDID(for: device.id) == udid
+        }
+        try withExclusiveTransfer(on: udid) {
+            if copyOnly {
+                try USBPasteboardWorker.write(text, device: udid, isCurrent: samePhone)
+                return
+            }
+
+            // A failed keyboard session after a verified write still changed the clipboard.
+            var verified = false
+            do {
+                switch backend {
+                case .usb:
+                    guard let usbInput else { throw Failure.keyboardUnavailable }
+                    try usbInput.paste { keyboardID, ready in
+                        guard keyboardID == udid else { throw Failure.invalidIdentity }
+                        try USBPasteboardWorker.write(text, device: udid) {
+                            samePhone() && ready() && USBInputController.shared.input(device) === usbInput
+                        }
+                        verified = true
+                    }
+                case .ble:
+                    guard let input, input.host == device.host else { throw Failure.keyboardUnavailable }
+                    try input.paste { ready in
+                        try USBPasteboardWorker.write(text, device: udid) {
+                            samePhone() && ready() && input.isCurrentSession && DeviceRegistry.shared.all().contains {
+                                $0.screen === device.screen && $0.host == input.host
+                            }
+                        }
+                        verified = true
+                    }
+                }
+            } catch {
+                if verified { throw Failure.pasteUnconfirmed }
+                throw error
+            }
         }
     }
 }

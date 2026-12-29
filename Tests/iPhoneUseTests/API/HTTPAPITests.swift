@@ -5,6 +5,47 @@ import XCTest
 @testable import iPhoneUse
 
 final class HTTPMessageTests: XCTestCase {
+    func testUSBPasteReceiptsDescribeClipboardAndKeyboardSeparately() throws {
+        for copyOnly in [true, false] {
+            let request = HTTPRequest(method: "POST", path: "/usb_paste_text", query: [:],
+                body: ["text": "你好，世界！🙂", "copy_only": copyOnly, "device_id": "phone"])
+            let response = USBPasteTextRequest.response(request) { action, device in
+                XCTAssertEqual(device, "phone")
+                XCTAssertEqual(action.text, "你好，世界！🙂")
+                XCTAssertEqual(action.copyOnly, copyOnly)
+                return ("phone", .ble)
+            }
+            XCTAssertEqual(response.status, 200)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+            XCTAssertEqual(body["clipboardVerified"] as? Bool, true)
+            XCTAssertEqual(body["pasteRequested"] as? Bool, !copyOnly)
+            XCTAssertEqual(body["keyboardBackend"] as? String, copyOnly ? nil : "ble")
+            XCTAssertEqual(body["uiVerified"] as? Bool, false)
+            XCTAssertNil(body["text"])
+        }
+    }
+
+    func testUSBPasteRejectsInvalidOptionsAndPreservesPartialDeliveryEvidence() throws {
+        let invalid: [[String: Any]] = [[:], ["text": ""], ["text": "x", "submit": true],
+            ["text": "x", "copy_only": 1], ["text": "x", "device": 1], ["text": String(repeating: "字", count: 6000)]]
+        for body in invalid {
+            let request = HTTPRequest(method: "POST", path: "/usb_paste_text", query: [:], body: body)
+            XCTAssertEqual(USBPasteTextRequest.response(request) { _, _ in
+                XCTFail("Invalid request dispatched")
+                return ("phone", .usb)
+            }.status, 400)
+        }
+        let request = HTTPRequest(method: "POST", path: "/usb_paste_text", query: [:], body: ["text": "你好！"])
+        for failure in [USBPasteboard.Failure.busy, .unavailable, .unconfirmed, .pasteUnconfirmed] {
+            let response = USBPasteTextRequest.response(request) { _, _ in throw failure }
+            XCTAssertEqual(response.status, failure == .busy ? 409 : 503)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+            XCTAssertEqual(body["clipboardVerified"] as? Bool, failure == .pasteUnconfirmed)
+            XCTAssertEqual(body["mayHaveExecuted"] as? Bool, [.unconfirmed, .pasteUnconfirmed].contains(failure))
+            XCTAssertEqual(body["replayAllowed"] as? Bool, false)
+        }
+    }
+
     func testRediscoverIsExplicitAndNeverFallsThroughToGlobalForce() throws {
         var calls: [String?] = []
         func dispatch(_ body: [String: Any]) throws -> Int {

@@ -407,8 +407,8 @@ final class PhoneControlView: NSView {
                     throw DeviceError(StringsWorkbench.current.disconnected)
                 }
                 guard let request else {
-                    try Self.transferText(text, action: action, device: device, backend: backend,
-                                          usbInput: usbInput, input: input, current: current)
+                    try USBPasteboard.transfer(text, to: device, copyOnly: action == .usbCopy, backend: backend,
+                                               usbInput: usbInput, input: input, current: current)
                     return
                 }
                 if backend == .usb {
@@ -432,38 +432,6 @@ final class PhoneControlView: NSView {
                     self.refreshDevice()
                 }
                 completion(ticket.finalResult(result))
-            }
-        }
-    }
-
-    private static func transferText(_ text: String, action: TextAction, device: Device, backend: InputBackendKind,
-                                     usbInput: USBDeviceInput?, input: DeviceInput?, current: @escaping () -> Bool) throws {
-        let identities = USBPhysicalIdentity.shared
-        let manager = ScreenCaptureManager.shared
-        guard let udid = try? identities.udid(for: device.id), manager.profileIdentity(for: device.screen) == udid else {
-            throw USBPasteboard.Failure.invalidIdentity
-        }
-        let samePhone = {
-            current() && manager.profileIdentity(for: device.screen) == udid && identities.knownUDID(for: device.id) == udid
-        }
-        if action == .usbCopy {
-            try USBPasteboardWorker.write(text, device: udid, isCurrent: samePhone)
-        } else if backend == .usb {
-            guard let usbInput else { throw DeviceError(StringsWorkbench.current.waitingInput) }
-            try usbInput.paste { keyboardID, ready in
-                guard keyboardID == udid else { throw USBPasteboard.Failure.invalidIdentity }
-                try USBPasteboardWorker.write(text, device: udid) {
-                    samePhone() && ready() && USBInputController.shared.input(device) === usbInput
-                }
-            }
-        } else {
-            guard let input, input.host == device.host else { throw DeviceError(StringsWorkbench.current.waitingInput) }
-            try input.paste { ready in
-                try USBPasteboardWorker.write(text, device: udid) {
-                    samePhone() && ready() && input.isCurrentSession && DeviceRegistry.shared.all().contains {
-                        $0.screen === device.screen && $0.host == input.host
-                    }
-                }
             }
         }
     }

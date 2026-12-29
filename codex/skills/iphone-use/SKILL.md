@@ -47,7 +47,7 @@ python3 <本技能目录>/scripts/mcp_call.py tap --arguments '{"device":"完整
 ## 操作与检查
 
 - 首次操作前调用 `screenshot`。点击和滑动使用同一设备最近一次 MCP 截图中的像素坐标，长边最多 1200 像素；不要用桌面浏览器中缩放后的坐标。
-- 可用工具：`tap(x,y)`、`long_press(x,y,seconds)`、`swipe(points,duration)`、`type_text(text)`、`press_key(key,modifiers)`、`keyboard_sequence(steps)`、`home`、`power`、`volume_up`、`volume_down`。其中 `swipe.points` 至少有两个 `{x,y}` 点，`duration` 是整条路径的秒数。
+- 可用工具：`tap(x,y)`、`long_press(x,y,seconds)`、`swipe(points,duration)`、`type_text(text)`、`usb_paste_text(text,copy_only)`、`press_key(key,modifiers)`、`keyboard_sequence(steps)`、`home`、`power`、`volume_up`、`volume_down`。其中 `swipe.points` 至少有两个 `{x,y}` 点，`duration` 是整条路径的秒数。
 - 当前页面与焦点已确认、无需中间判断的键盘步骤可用 `keyboard_sequence`：每步为 `{"key":"l","modifiers":["cmd"]}` 或 `{"text":"ASCII文字"}`；最多 16 步、全部文本合计 256 字符，最后只截图一次。整组持有同一手机的 MCP 锁。失败可能已执行前面的输入，先重新截图，不整组重放。
 - `home` 是手机主屏幕按钮，`press_key(home)` 是键盘导航键。USB 模式的 Home/Power/音量要求状态中存在对应 Indigo 能力；不借用蓝牙。`power` 仅短按，可能熄屏，不保证唤醒或解锁；不确定时先观察，不重放。
 - 动作成功后工具会等待约 0.6 秒并返回截图。依据返回画面检查结果；页面仍加载时再截图，不盲目重复点击。
@@ -65,7 +65,9 @@ python3 <本技能目录>/scripts/mcp_call.py tap --arguments '{"device":"完整
 
 ### 文字与输入法
 
-- `type_text` 只发送美式键盘 ASCII，输出受手机当前输入法影响。输入账号、URL 等 ASCII 内容前也应确认输入法，不能假定按键会原样上屏。
+- 需要原样输入中文、全角标点、换行或 Emoji 时，先核对设备和聚焦的输入框，再单独调用 `usb_paste_text`，例如 `{"device":"完整设备ID","text":"你好，世界！🙂"}`。它会覆盖并核对 iPhone 剪贴板，再由当前蓝牙或 USB 键盘发送一次 `⌘V`。需要已信任的 USB 连接、开发者模式和兼容的 DDI，可关闭 USB 触控。
+- 只需复制或键盘未就绪时，传 `copy_only: true`，之后在手机上手动粘贴。首条回执中的 `clipboardVerified` 确认剪贴板读回，`pasteRequested` 表示是否请求粘贴。若有系统授权提示，请用户在手机上确认。检查实际输入框后再决定是否提交，结果不确定时先截图，避免重放。
+- `type_text` 默认发送美式键盘 ASCII 或汉字对应的拼音，输出受手机当前输入法影响。`use_clipboard: true` 使用 Mac 剪贴板和 Apple 通用剪贴板。输入账号、URL 等 ASCII 内容前也应确认输入法。
 - 手机已配置简体拼音时，可用 `press_key` 的 `ctrl+space` 切换，检查选择浮层后输入 ASCII 拼音。先核对候选，再用空格或点击正确候选上屏，最后检查输入框中的实际中文；拼音组合态和候选栏不代表中文已提交。
 - 输入法切换、候选选择和最终草稿之间需要独立截图判断，不把这些步骤连同发送合并进 `keyboard_sequence`。候选不正确时先修正，不假定首选总是目标文字。
 

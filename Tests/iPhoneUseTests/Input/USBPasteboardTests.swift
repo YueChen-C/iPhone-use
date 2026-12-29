@@ -86,6 +86,17 @@ final class USBPasteboardTests: XCTestCase {
         }
     }
 
+    func testCopyCannotOverlapPasteOnTheSamePhoneAndFailureReleasesIt() throws {
+        XCTAssertThrowsError(try USBPasteboard.withExclusiveTransfer(on: device) {
+            XCTAssertThrowsError(try USBPasteboard.withExclusiveTransfer(on: device) {
+                XCTFail("Concurrent copy reached the clipboard")
+            }) { XCTAssertEqual($0 as? USBPasteboard.Failure, .busy) }
+            try USBPasteboard.withExclusiveTransfer(on: "00008101-0000000000000002") {}
+            throw USBPasteboard.Failure.unconfirmed
+        }) { XCTAssertEqual($0 as? USBPasteboard.Failure, .unconfirmed) }
+        try USBPasteboard.withExclusiveTransfer(on: device) {}
+    }
+
     func testBluetoothPasteOnlySendsOneCommandVAfterVerifiedWrite() throws {
         var reports: [[UInt8]] = []
         var allowed = true

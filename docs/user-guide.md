@@ -507,7 +507,8 @@ claude mcp add iphone-use -- "$PWD/.build/release/iphone-use" mcp
 | `tap` | `x`, `y` | 点击 |
 | `long_press` | `x`, `y`；可选 `seconds`，默认 `1` | 长按 |
 | `swipe` | `points` 坐标对象数组；可选 `duration`，默认 `0.3` 秒 | 连续多点滑动 |
-| `type_text` | `text` | 输入 US 键盘布局支持的 ASCII 文字 |
+| `type_text` | `text` | 通过当前键盘输入 ASCII 或将汉字转换为拼音 |
+| `usb_paste_text` | `text`，可选 `copy_only` | 通过 USB 覆盖并核对 iPhone 剪贴板，默认请求粘贴原文 |
 | `press_key` | `key`；可选 `modifiers` | 发送按键或组合键 |
 | `keyboard_sequence` | `steps`，每步为 `text` 或 `key` 加可选 `modifiers` | 连续执行已知键盘步骤，最后返回一张截图 |
 | `home` | 无必填参数 | 返回主屏幕（USB 需 Indigo） |
@@ -539,7 +540,27 @@ MCP 截图为 JPEG，长边最多 **1200 像素**。点击、长按和滑动坐�
 
 `press_key` 支持 `enter`、`escape`、`backspace`、`tab`、`space`、方向键或单个字符；修饰键为 `cmd`、`shift`、`alt`、`ctrl`。例如 `space` + `cmd` 可打开 Spotlight，然后输入应用名并回车。
 
-`type_text` 发送 ASCII 键盘输入，实际文字受手机当前输入法影响。中文输入可在手机已配置简体拼音时，用 `ctrl+space` 切换并检查输入法，再输入拼音、核对候选词并上屏；不能直接传入中文或假定候选词总是正确。应用导航、搜索、输入及提交检查的通用方法见 [iPhone Use 技能](../codex/skills/iphone-use/SKILL.md)。
+`type_text` 默认发送键盘按键，汉字会转换为拼音，实际文字受手机输入法和候选词影响。`use_clipboard: true` 会写入 Mac 剪贴板并发送 `⌘V`，跨设备同步依赖 Apple 通用剪贴板。应用导航、搜索和提交检查见 [iPhone Use 技能](../codex/skills/iphone-use/SKILL.md)。
+
+### MCP 通过 USB 粘贴原文
+
+更新并重启 iPhone Use 主程序和 MCP 客户端后，在 `tools/list` 中查找 `usb_paste_text`。它与[工作台的 USB 原文粘贴](#工作台的-usb-原文粘贴)共用传输逻辑，**会覆盖目标 iPhone 的剪贴板**。需要已信任的 USB 连接、开发者模式和带剪贴板服务的兼容 DDI。可以关闭 USB 触控。单次传输限 16 KiB，包含协议开销。
+
+先用 `list_devices` 选定设备，确认手机输入框已聚焦。将下面的 `device` 替换为完整设备 ID，作为 `usb_paste_text` 的参数传入。默认通过当前已就绪的蓝牙或 USB 键盘发送一次 `⌘V`。
+
+```json
+{"device":"DEVICE_ID","text":"你好，世界！🙂\n第二行。"}
+```
+
+只需复制或键盘未就绪时，显式传入 `copy_only: true`。收到成功回执后，在手机输入框点“粘贴”。`observe: "none"` 可以省略结果截图。
+
+```json
+{"device":"DEVICE_ID","text":"你好，世界！🙂","copy_only":true,"observe":"none"}
+```
+
+返回内容的第一项是 JSON 回执。查看 `clipboardVerified` 确认原文字节已在手机读回，`pasteRequested` 表示是否请求了粘贴，`keyboardBackend` 表示使用的键盘。`uiVerified: false` 表示仍需查看输入框。若 iOS 弹出授权提示，请在手机上确认。工具仅负责复制或粘贴，提交消息需要单独操作。
+
+若返回 `mayHaveExecuted: true` 或粘贴后截图失败，先检查手机再继续，避免重复粘贴。自动粘贴需要当前键盘就绪，缺少键盘时请求会在写入前失败。请单独调用此工具，`submit`、`press_enter` 等键盘参数会被拒绝。
 
 ## HTTP API
 
@@ -582,7 +603,8 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/swipe` | `points: [{"x":数值,"y":数值}, ...]`，至少两个点；可选 `duration`，默认 `0.3` 秒 |
 | POST | `/move` | `x`, `y`，仅移动指针 |
 | POST | `/nudge` | `dx`, `dy`，原始 HID 相对位移；可选 `click`，默认 `false` |
-| POST | `/type` | `text`，ASCII 文字 |
+| POST | `/type` | `text`，键盘输入 ASCII 或汉字拼音 |
+| POST | `/usb_paste_text` | JSON 请求体传 `text`、可选布尔值 `copy_only`（默认 `false`）和完整 `device` ID。单机可省略 ID。返回[原文传输回执](#mcp-通过-usb-粘贴原文) |
 | POST | `/key` | `key`；可选 `modifiers` 数组 |
 | POST | `/home` | 返回主屏幕 |
 | POST | `/power` | 短按电源键约 80 毫秒后释放；USB 使用 Indigo，BLE 使用 Consumer；作用由 iOS 当前状态决定 |
