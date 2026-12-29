@@ -387,7 +387,8 @@ final class USBKeyboardTests: XCTestCase {
             _ = ScreenOCR.recognize(data, device: device, recognition: { _ in self.qwertyOCR().items })
             var passes: [String] = []
             let observation = USBKeyboardModeOCR.observe(data, device: device, receivedAt: 10,
-                includeCandidate: includeCandidate, recognizeDetail: { _, origin in
+                includeCandidate: includeCandidate, recognizeDetail: { _, origin, scale in
+                    XCTAssertEqual(scale, 4)
                     if origin.y > 1200 {
                         passes.append("mode")
                         return [.init(text: "拼", x: 521, y: 1433)]
@@ -404,6 +405,52 @@ final class USBKeyboardTests: XCTestCase {
         }
         XCTAssertFalse(try TypeTextRequest(["text": "native"]).ensureChineseIME)
         XCTAssertTrue(try TypeTextRequest(["text": "蓝牙"]).ensureChineseIME)
+    }
+
+    func testNineKeyPinyinCommitsOnlyTheConfirmedFirstCandidate() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 740, pixelsHigh: 1600,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 740 * 4, bitsPerPixel: 32))
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let keys: [ScreenOCR.Item] = [
+            .init(text: "ABC", x: 370, y: 1114), .init(text: "DEF", x: 515, y: 1114),
+            .init(text: "GHI", x: 228, y: 1216), .init(text: "JKL", x: 371, y: 1216), .init(text: "MNO", x: 515, y: 1216),
+            .init(text: "PQRS", x: 227, y: 1318), .init(text: "TUV", x: 370, y: 1318), .init(text: "wXYZ", x: 515, y: 1318),
+            .init(text: "选拼音", x: 226, y: 1419),
+        ]
+        let candidate = ScreenOCR.Item(text: "今天阳光很好", x: 128, y: 1014)
+        var time = 10.0, sent: [[USBKeyboardStroke]] = []
+        var passes = 0
+        func observe(_ label: String, includeCandidate: Bool = true) -> USBKeyboardObservation {
+            let device = UUID().uuidString
+            _ = ScreenOCR.recognize(data, device: device, recognition: { _ in
+                keys + [.init(text: label, x: 444, y: 1419)]
+            })
+            return USBKeyboardModeOCR.observe(data, device: device, receivedAt: time,
+                includeCandidate: includeCandidate, recognizeDetail: { _, origin, scale in
+                    XCTAssertEqual(origin.y, 968)
+                    XCTAssertEqual(scale, 1)
+                    passes += 1
+                    return [candidate, .init(text: "今天", x: 329, y: 1015)]
+                })
+        }
+        XCTAssertNil(observe("选定", includeCandidate: false).firstCandidate)
+        let request = try TypeTextRequest(["text": candidate.text])
+        try request.performUSB(ocr: { observe(sent.isEmpty ? "空格" : "选定") },
+            sleep: { time += $0 }, now: { time }, send: { sent.append($0) })
+        XCTAssertEqual(passes, 1)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.last, [try USBKeyboardRequest.key("space", modifiers: [])])
+        XCTAssertEqual(sent.flatMap { $0 }, try request.usbStrokes())
+
+        let selected = ScreenOCR.Item(text: "选定", x: 444, y: 1419)
+        let missingRow = keys.filter { $0.y != 1216 } + [selected]
+        let idle = keys + [ScreenOCR.Item(text: "空格", x: 444, y: 1419)]
+        let misplaced = keys + [ScreenOCR.Item(text: "选定", x: 50, y: 1419)]
+        for items in [missingRow, idle, misplaced] {
+            let result = ScreenOCR.Result(width: 740, height: 1600, items: items)
+            XCTAssertNil(USBKeyboardModeOCR.firstCandidate(result, items: [candidate]))
+        }
     }
 
     func testUSBCandidateMustMatchBeforeOnePlannedSpaceAndSubmit() throws {

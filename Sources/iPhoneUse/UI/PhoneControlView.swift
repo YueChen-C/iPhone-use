@@ -365,12 +365,13 @@ final class PhoneControlView: NSView {
         let request: TypeTextRequest
         do { request = try TypeTextRequest(["text": text], language: AppLanguageStore.shared.language) }
         catch { completion(.failure(error)); return }
-        let usb = usbSelected
         let backend = selectedBackend
         let input = self.input
         let usbInput = self.usbInput
         let generation = binding.generation
-        cancelInteraction()
+        // USB type() checks for a held or releasing touch itself. Cancelling
+        // an idle USB session here starts a release that blocks our own text.
+        if backend == .ble { cancelInteraction() }
         let ticket = ControlTextDispatch()
         textDispatch = ticket
         activeShortcut = .enter
@@ -381,7 +382,7 @@ final class PhoneControlView: NSView {
                       USBInputController.shared.selected(device.id) == backend else {
                     throw DeviceError(StringsWorkbench.current.disconnected)
                 }
-                if usb {
+                if backend == .usb {
                     guard let usbInput, usbInput.isKeyboardReady else { throw DeviceError(StringsWorkbench.current.waitingInput) }
                     try usbInput.type(request, ocr: {
                         guard let frame = device.screen.snapshotObservation(png: false, maxEdge: 1600) else { return nil }
