@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / "scripts" / "mcp.sh"
 CHECKER = ROOT / "scripts" / "check-mcp.py"
 IMAGE = b"mock JPEG payload"
+CLIPBOARD_TEXT = "  中文，测试！🙂\r\n第二行：你好。👩🏽‍💻e\u0301\t"
 CONFIG = os.environ.get("IPHONE_USE_TEST_CONFIG", "debug")
 
 
@@ -58,6 +59,12 @@ class MockApp(BaseHTTPRequestHandler):
         self.server.events.append(("POST", self.path, body))
         if self.server.before_post:
             self.server.before_post(body)
+        if self.path == "/usb_get_clipboard":
+            if self.server.fail_actions:
+                self.send(400, json.dumps({"error": "No text", "code": "usb_clipboard_read_failed"}).encode())
+            else:
+                self.send(200, json.dumps({"ok": True, "device": body["device"], "text": CLIPBOARD_TEXT}).encode())
+            return
         if self.path == "/usb_paste_text":
             if self.server.fail_actions:
                 self.send(503, json.dumps({"error": "paste unconfirmed", "code": "usb_paste_failed",
@@ -259,9 +266,33 @@ class MCPStdioTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=15,
             )
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertIn("26 tools", process.stdout)
+        self.assertIn("27 tools", process.stdout)
         # The checker's initialize fetches /config; tools/list reuses the value.
         self.assertEqual(self.server.events, [("GET", "/config")])
+
+    def test_usb_get_clipboard_resolves_each_phone_without_screenshot_or_keyboard(self):
+        self.server.devices.append({"id": "phone-2", "name": "Second", "bluetooth": False})
+        results = self.exchange([("usb_get_clipboard", {"device_id": "Second"}),
+                                 ("usb_get_clipboard", {"device": "phone-1"})])
+        for result, expected in zip(results, ["phone-2", "phone-1"]):
+            self.assertEqual(len(result["content"]), 1)
+            self.assertEqual(json.loads(result["content"][0]["text"]),
+                             {"ok": True, "device": expected, "text": CLIPBOARD_TEXT})
+        self.assertEqual(self.server.events, [
+            ("GET", "/config"), ("GET", "/devices"), ("POST", "/usb_get_clipboard", {"device": "phone-2"}),
+            ("GET", "/devices"), ("POST", "/usb_get_clipboard", {"device": "phone-1"}),
+        ])
+        self.assertEqual(self.server.stability_events, [])
+
+    def test_usb_get_clipboard_refuses_invalid_arguments_and_propagates_error(self):
+        invalid = [{"text": "hello"}, {"device": ""}, {"device_id": 1}, {"observe": "full"}, {"include_image": True}]
+        self.assertTrue(all(r["isError"] for r in self.exchange([("usb_get_clipboard", args) for args in invalid])))
+        self.assertEqual(self.server.events, [("GET", "/config")])
+        self.server.fail_actions = True
+        result = self.exchange([("usb_get_clipboard", {})])[0]
+        self.assertTrue(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"])["code"], "usb_clipboard_read_failed")
+        self.assertEqual(self.server.events[-1], ("POST", "/usb_get_clipboard", {"device": "phone-1"}))
 
     def test_usb_paste_text_preserves_unicode_device_and_receipt_with_or_without_observation(self):
         self.server.devices.append({"id": "phone-2", "name": "Second", "bluetooth": False})
@@ -777,7 +808,7 @@ class MCPStdioTests(unittest.TestCase):
         self.assertIn("控制真实 iPhone", replies[0]["result"]["instructions"])
         tools = replies[1]["result"]["tools"]
         # Tool and parameter names are the client contract and stay English.
-        self.assertEqual(len(tools), 26)
+        self.assertEqual(len(tools), 27)
         backend = next(tool for tool in tools if tool["name"] == "set_input_backend")
         self.assertEqual(backend["inputSchema"]["required"], ["backend"])
         self.assertEqual(backend["inputSchema"]["properties"]["backend"]["enum"], ["ble", "usb"])

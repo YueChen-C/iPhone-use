@@ -163,11 +163,20 @@ USB 拔插后若某条采集流一直没有首帧，程序会对该空流自动�
 
 **此操作会覆盖目标 iPhone 的系统剪贴板**。请先保留需要的旧内容。原文传输需要已信任的 USB 有线连接、开发者模式和提供剪贴板服务的兼容开发者镜像（DDI）。USB 触控可以关闭。
 
-- 当前键盘就绪时，点 **USB 原文粘贴**。工作台写入并核对手机剪贴板，再用当前选择的蓝牙键盘或 USB 键盘发送一次 `⌘V`。
-- 当前键盘未就绪时，按钮显示 **USB 复制到手机**。复制完成后在手机输入框中点“粘贴”。
+- 勾选 **复制后自动粘贴** 时，点 **USB 原文粘贴**。工作台写入并核对手机剪贴板，再用当前选择的蓝牙键盘或 USB 键盘发送一次 `⌘V`。
+- 只需复制时，取消勾选，再点 **USB 复制到手机**。之后可在手机输入框中点“粘贴”。当前工作台会分别记住每台手机的选择。
+- 键盘未就绪时，勾选框暂时禁用，仍可使用 **USB 复制到手机**。键盘就绪后恢复这台手机之前的选择，默认开启自动粘贴。
 - 若 iOS 提示从 `dtpasteboardd` 粘贴，请在手机上确认。工作台保留草稿，请查看输入框后再决定是否发送消息。
 
 单次传输上限为含协议开销的 16 KiB。超长文本会在写入前提示缩短。
+
+### 从 iPhone 复制到 Mac
+
+在 iPhone 上选中文字并点“复制”。在工作台选中这台手机，进入右侧“文本输入”，点 **USB 复制到 Mac**。提示成功后，在 Mac 目标应用按 `⌘V`。即使工作台输入框为空、蓝牙键盘未连接或 USB 触控已关闭，也可以使用。连接、开发者模式和 DDI 要求与 USB 原文粘贴相同。
+
+按钮只在点击时读取手机剪贴板。成功后替换本机剪贴板，保留工作台草稿，内容仅供这台 Mac 使用。读取期间如果切换设备、窗口失焦或在 Mac 上复制了其他内容，操作会取消。
+
+每次读取一个带纯文本的剪贴板项目，支持中文、换行、全角标点和 Emoji。富文本按其纯文本版本读取，转换为 UTF-8 后上限为 16 KiB。若内容为空、只有图片或包含多个项目，请在手机上重新选中一段文字并复制。
 
 ## 实验性原生 USB 触控
 
@@ -509,6 +518,7 @@ claude mcp add iphone-use -- "$PWD/.build/release/iphone-use" mcp
 | `swipe` | `points` 坐标对象数组；可选 `duration`，默认 `0.3` 秒 | 连续多点滑动 |
 | `type_text` | `text` | 通过当前键盘输入 ASCII 或将汉字转换为拼音 |
 | `usb_paste_text` | `text`，可选 `copy_only` | 通过 USB 覆盖并核对 iPhone 剪贴板，默认请求粘贴原文 |
+| `usb_get_clipboard` | 可选 `device` | 从指定 iPhone 读取纯文本，直接返回给 MCP 客户端 |
 | `press_key` | `key`；可选 `modifiers` | 发送按键或组合键 |
 | `keyboard_sequence` | `steps`，每步为 `text` 或 `key` 加可选 `modifiers` | 连续执行已知键盘步骤，最后返回一张截图 |
 | `home` | 无必填参数 | 返回主屏幕（USB 需 Indigo） |
@@ -562,6 +572,14 @@ MCP 截图为 JPEG，长边最多 **1200 像素**。点击、长按和滑动坐�
 
 若返回 `mayHaveExecuted: true` 或粘贴后截图失败，先检查手机再继续，避免重复粘贴。自动粘贴需要当前键盘就绪，缺少键盘时请求会在写入前失败。请单独调用此工具，`submit`、`press_enter` 等键盘参数会被拒绝。
 
+### MCP 通过 USB 读取手机剪贴板
+
+在手机复制文字后，调用 `usb_get_clipboard` 并传入 `{"device":"DEVICE_ID"}`。多台手机连接时先通过 `list_devices` 确认目标。结果只含 JSON 文本，直接提供给调用方。此操作无需截图或键盘，Mac 剪贴板由工作台的 **USB 复制到 Mac** 按钮写入。[支持的格式和长度](#从-iphone-复制到-mac)
+
+```json
+{"ok":true,"device":"DEVICE_ID","text":"你好，世界！🙂\n第二行。"}
+```
+
 ## HTTP API
 
 默认地址为 `http://127.0.0.1:7390`。POST 请求体使用 JSON；针对单台手机的请求可在请求体传 `device`，GET 请求使用 `?device=<id>`。
@@ -605,6 +623,7 @@ curl -s -X POST http://127.0.0.1:7390/home
 | POST | `/nudge` | `dx`, `dy`，原始 HID 相对位移；可选 `click`，默认 `false` |
 | POST | `/type` | `text`，键盘输入 ASCII 或汉字拼音 |
 | POST | `/usb_paste_text` | JSON 请求体传 `text`、可选布尔值 `copy_only`（默认 `false`）和完整 `device` ID。单机可省略 ID。返回[原文传输回执](#mcp-通过-usb-粘贴原文) |
+| POST | `/usb_get_clipboard` | JSON 请求体传完整 `device` ID，单机可传 `{}`。返回[手机剪贴板文本](#mcp-通过-usb-读取手机剪贴板)，响应标记为 `no-store` |
 | POST | `/key` | `key`；可选 `modifiers` 数组 |
 | POST | `/home` | 返回主屏幕 |
 | POST | `/power` | 短按电源键约 80 毫秒后释放；USB 使用 Indigo，BLE 使用 Consumer；作用由 iOS 当前状态决定 |

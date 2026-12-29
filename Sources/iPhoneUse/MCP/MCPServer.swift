@@ -134,7 +134,7 @@ enum MCPServer {
                 actions = action.map { [.request($0)] } ?? []
             }
             return try MCPAccess.withService(port: base.port ?? 7390, language: language) {
-                let fresh = name == "list_devices" || name == "rediscover_pointer" || name == "usb_paste_text"
+                let fresh = ["list_devices", "rediscover_pointer", "usb_paste_text", "usb_get_clipboard"].contains(name)
                 let usedCache = !fresh && devicesCache.isValid(origin: base.absoluteString)
                 let data = try devicesCache.load(origin: base.absoluteString, fresh: fresh) {
                     try client.get("/devices").0
@@ -162,7 +162,8 @@ enum MCPServer {
                     device = try resolveDevice(query, data: fresh)
                 }
                 return try MCPAccess.withDevice(port: base.port ?? 7390, id: device, language: language) {
-                    if ["ocr_screen", "get_ax_tree", "rediscover_pointer"].contains(name) || NativeAppManagement.Operation(rawValue: name) != nil,
+                    if ["ocr_screen", "get_ax_tree", "rediscover_pointer", "usb_get_clipboard"].contains(name)
+                        || NativeAppManagement.Operation(rawValue: name) != nil,
                        case .request(let action) = actions.first {
                         var body = action.body
                         body["device"] = device
@@ -400,7 +401,8 @@ enum MCPAPIError {
     static func error(_ data: Data, status: Int, language: AppLanguage) -> MCPServer.MCPError {
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let message = body?["error"] as? String ?? "HTTP \(status)"
-        if let body, let code = body["code"] as? String, ["app_management_failed", "usb_paste_failed"].contains(code),
+        if let body, let code = body["code"] as? String,
+           ["app_management_failed", "usb_paste_failed", "usb_clipboard_read_failed"].contains(code),
            let encoded = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) {
             return MCPServer.MCPError(String(decoding: encoded, as: UTF8.self), details: body)
         }

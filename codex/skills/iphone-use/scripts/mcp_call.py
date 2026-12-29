@@ -13,9 +13,9 @@ import tempfile
 import time
 
 
-TOOLS = ("list_devices", "screenshot", "move_pointer", "adjust_pointer", "click_pointer",
+TOOLS = ("list_devices", "screenshot", "usb_get_clipboard", "move_pointer", "adjust_pointer", "click_pointer",
          "tap", "long_press", "swipe", "type_text", "usb_paste_text", "press_key", "keyboard_sequence", "home")
-READ_ONLY = {"list_devices", "screenshot"}
+READ_ONLY = {"list_devices", "screenshot", "usb_get_clipboard"}
 
 
 class TransportError(Exception):

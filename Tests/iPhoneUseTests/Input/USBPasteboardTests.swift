@@ -29,6 +29,67 @@ final class USBPasteboardTests: XCTestCase {
         return ["command": command, "pasteboard": ["metadata": metadata, "items": [item]]]
     }
 
+    func testReadUsesOnlyPullPreservesBytesAndAcceptsRichTextWithPlainFallback() throws {
+        let original = "  中文，测试！🙂\r\n\n👩🏽‍💻e\u{301}\t "
+        let variants: [(String, String.Encoding)] = [
+            (type, .utf8), ("public.plain-text", .utf8), ("public.utf16-plain-text", .utf16LittleEndian),
+            ("public.utf16-external-plain-text", .utf16),
+        ]
+        for (uti, encoding) in variants {
+            let bytes = try XCTUnwrap(original.data(using: encoding))
+            var calls = 0
+            let result = try USBPasteboard.readText { request in
+                guard case .text("PULL") = request["command"], case .text("general") = request["pasteboardName"],
+                      case .dictionary(let policy) = request["dataPolicy"] else { throw USBPasteboard.Failure.readFailed }
+                XCTAssertEqual(Array(policy.keys), [calls == 0 ? "allPromised" : "allResolved"])
+                calls += 1
+                var item: [String: Any] = ["types": ["public.html", uti]]
+                if calls == 2 { item["data"] = [uti: ["data": bytes], "public.html": ["data": Data("<b>x</b>".utf8)]] }
+                return ["command": "PULL_REPLY", "pasteboard": ["items": [item],
+                    "metadata": ["pasteboardName": "general", "changeCount": Int64(33)]]]
+            }
+            XCTAssertEqual(calls, 2)
+            XCTAssertEqual(Data(result.utf8), Data(original.utf8))
+        }
+    }
+
+    func testReadRejectsEmptyNonTextAndMultipleItemsBeforeResolvingData() {
+        let items: [[[String: Any]]] = [[], [["types": ["public.png"]]], [["types": [type]], ["types": [type]]]]
+        for entries in items {
+            var calls = 0
+            XCTAssertThrowsError(try USBPasteboard.readText { _ in
+                calls += 1
+                return ["command": "PULL_REPLY", "pasteboard": ["items": entries,
+                    "metadata": ["pasteboardName": "general", "changeCount": Int64(33)]]]
+            }) { XCTAssertEqual($0 as? USBPasteboard.Failure, .noText) }
+            XCTAssertEqual(calls, 1)
+        }
+    }
+
+    func testReadRejectsStaleInvalidAndOversizedContentsWithoutRetryOrTruncation() throws {
+        func read(_ last: [String: Any]) throws -> String {
+            var calls = 0
+            defer { XCTAssertEqual(calls, 2) }
+            return try USBPasteboard.readText { _ in
+                calls += 1
+                return calls == 1 ? reply("PULL_REPLY") : last
+            }
+        }
+        for invalid in [reply("PULL_REPLY", count: 10, bytes: sample), reply("PULL_REPLY", name: "other", bytes: sample),
+                        reply("SET_REPLY", bytes: sample), reply("PULL_REPLY"), reply("PULL_REPLY", bytes: Data([0xff])),
+                        reply("PULL_REPLY", bytes: Data())] {
+            XCTAssertThrowsError(try read(invalid))
+        }
+        let limit = Data(repeating: 65, count: USBRemoteXPC.maximumFrameBytes)
+        XCTAssertEqual(try read(reply("PULL_REPLY", bytes: limit)).utf8.count, limit.count)
+        XCTAssertThrowsError(try read(reply("PULL_REPLY", bytes: limit + Data([65])))) {
+            XCTAssertEqual($0 as? USBPasteboard.Failure, .readTooLarge)
+        }
+        XCTAssertThrowsError(try USBPasteboardWorker.read(device: device, isCurrent: { false })) {
+            XCTAssertEqual($0 as? USBPasteboard.Failure, .invalidIdentity)
+        }
+    }
+
     func testExactUnicodeUsesInlineBytesAndVerifiesTheResolvedRepresentation() throws {
         var commands: [String] = []
         try USBPasteboard.writeAndVerify(sample) { request in

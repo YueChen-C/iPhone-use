@@ -359,7 +359,9 @@ final class PhoneControlView: NSView {
     }
 
     enum TextAction {
-        case keyboard, usbPaste, usbCopy
+        case keyboard, usbPaste, usbCopy, usbRead
+
+        var needsKeyboard: Bool { self == .keyboard || self == .usbPaste }
     }
 
     var canTransferText: Bool {
@@ -371,11 +373,11 @@ final class PhoneControlView: NSView {
     func sendText(_ text: String, action: TextAction = .keyboard,
                   completion: @escaping (Result<Void, Error>) -> Void) {
         refreshDevice()
-        guard !text.isEmpty, canTransferText, window?.isKeyWindow == true, let device else {
+        guard action == .usbRead || !text.isEmpty, canTransferText, window?.isKeyWindow == true, let device else {
             completion(.failure(DeviceError(StringsWorkbench.current.waitingInput))); return
         }
         let shortcut: ControlShortcut = action == .keyboard ? .enter : .paste
-        if action != .usbCopy && (!canSendWindowInput || lastShortcutState?.available.contains(shortcut) != true) {
+        if action.needsKeyboard && (!canSendWindowInput || lastShortcutState?.available.contains(shortcut) != true) {
             completion(.failure(DeviceError(StringsWorkbench.current.waitingInput))); return
         }
         let request: TypeTextRequest?
@@ -391,13 +393,14 @@ final class PhoneControlView: NSView {
         let generation = binding.generation
         // USB type() checks for a held or releasing touch itself. Cancelling
         // an idle USB session here starts a release that blocks our own text.
-        if backend == .ble && action != .usbCopy { cancelInteraction() }
-        let ticket = ControlTextDispatch()
+        if backend == .ble && action.needsKeyboard { cancelInteraction() }
+        let macRevision = action == .usbRead ? NSPasteboard.general.changeCount : nil
+        let ticket = ControlTextDispatch(action: action)
         textDispatch = ticket
         activeShortcut = shortcut
         updateShortcutState()
         shortcutQueue.async { [weak self] in
-            let result = Result<Void, Error> {
+            let result = Result<String?, Error> {
                 let current = {
                     !ticket.isCancelled && ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen)
                         && USBInputController.shared.generation(device.id) == route
@@ -406,10 +409,13 @@ final class PhoneControlView: NSView {
                 guard current() else {
                     throw DeviceError(StringsWorkbench.current.disconnected)
                 }
+                if action == .usbRead {
+                    return try USBPasteboard.read(from: device, current: current)
+                }
                 guard let request else {
                     try USBPasteboard.transfer(text, to: device, copyOnly: action == .usbCopy, backend: backend,
                                                usbInput: usbInput, input: input, current: current)
-                    return
+                    return nil
                 }
                 if backend == .usb {
                     guard let usbInput, usbInput.isKeyboardReady else { throw DeviceError(StringsWorkbench.current.waitingInput) }
@@ -424,14 +430,28 @@ final class PhoneControlView: NSView {
                         device.screen.snapshot(png: false).map { ScreenOCR.recognize($0, device: device.id) }
                     })
                 }
+                return nil
             }
             DispatchQueue.main.async { [weak self] in
-                if let self, self.binding.isCurrent(generation), self.textDispatch === ticket {
+                let bound = self?.binding.isCurrent(generation) == true && self?.textDispatch === ticket
+                let outcome = Result<Void, Error> {
+                    if let macRevision {
+                        guard let self, bound, !ticket.isCancelled, self.isKeyboardTarget, self.window?.isKeyWindow == true,
+                              ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen) else {
+                            throw DeviceError(StringsWorkbench.current.usbCopyToMacCancelled)
+                        }
+                        guard let text = try result.get() else { throw USBPasteboard.Failure.readFailed }
+                        try TextEntry.copyFromPhone(text, changeCount: macRevision)
+                    } else {
+                        try ticket.finalResult(result.map { _ in () }).get()
+                    }
+                }
+                if let self, bound {
                     self.textDispatch = nil
                     self.activeShortcut = nil
                     self.refreshDevice()
                 }
-                completion(ticket.finalResult(result))
+                completion(outcome)
             }
         }
     }
@@ -485,7 +505,11 @@ final class PhoneControlView: NSView {
             lastUSBPresentation = usbPresentation
             onUSBPresentationChanged?(usbPresentation)
         }
-        if let usbPresentation {
+        if textDispatch?.action == .usbRead {
+            status = StringsWorkbench.current.usbClipboardReading
+        } else if textDispatch?.action == .usbCopy {
+            status = StringsWorkbench.current.usbPasteWorking
+        } else if let usbPresentation {
             if activeShortcut == nil {
                 available = Set(ControlShortcut.allCases.filter {
                     $0.isAvailableUSB(keyboardReady: usbPresentation.keyboardReady, buttonsReady: usbPresentation.buttonsReady)
@@ -911,8 +935,10 @@ private enum ControlScreenRenderer {
 /// Cancels pending UI text dispatch without reading AppKit state on a worker queue.
 /// Already-dispatched input is never replayed or rebound to a new selection.
 final class ControlTextDispatch {
+    let action: PhoneControlView.TextAction
     private let lock = NSLock()
     private var cancelled = false
+    init(action: PhoneControlView.TextAction = .keyboard) { self.action = action }
     var isCancelled: Bool { lock.withLock { cancelled } }
     func cancel() { lock.withLock { cancelled = true } }
 

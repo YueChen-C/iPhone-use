@@ -317,7 +317,7 @@ final class WorkbenchStateTests: XCTestCase {
 
     func testUnboundPhoneTextIsRefusedSynchronouslyWithoutServiceWork() {
         let view = PhoneControlView(deviceID: "not-a-device", frame: .zero)
-        for action in [PhoneControlView.TextAction.keyboard, .usbPaste, .usbCopy] {
+        for action in [PhoneControlView.TextAction.keyboard, .usbPaste, .usbCopy, .usbRead] {
             var outcome: Result<Void, Error>?
             view.sendText("hello", action: action) { outcome = $0 }
             guard case .failure = outcome else { return XCTFail("unbound view must refuse input") }
@@ -740,7 +740,21 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertTrue(root.subviews.allSatisfy { $0.frame.maxX <= root.bounds.maxX + 1 })
     }
 
-    func testUSBTextActionUsesKeyboardReadinessOnEitherBackendAndFitsBesideSend() throws {
+    func testCopyFromPhoneUsesTheMacClipboardOnlyWhenItHasNotChanged() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let original = "  手机复制，中文！🙂\n第二行\te\u{301} "
+        let revision = board.changeCount
+        try TextEntry.copyFromPhone(original, changeCount: revision, pasteboard: board)
+        let received = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertEqual(Data(received.utf8), Data(original.utf8))
+        XCTAssertThrowsError(try TextEntry.copyFromPhone("late", changeCount: revision, pasteboard: board))
+        XCTAssertThrowsError(try TextEntry.copyFromPhone("", changeCount: board.changeCount, pasteboard: board))
+        XCTAssertEqual(board.string(forType: .string), original)
+        XCTAssertFalse(PhoneControlView.TextAction.usbRead.needsKeyboard)
+    }
+
+    func testUSBTransferShowsAutoPasteOnlyWhenTheSelectedKeyboardIsReady() throws {
         _ = NSApplication.shared
         let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
         let table = StringsWorkbench.current
@@ -749,16 +763,97 @@ final class WorkbenchNativeViewTests: XCTestCase {
                 root.loadPreview([WorkbenchDevice(id: "a", name: "Phone", connected: true, backend: backend,
                     status: "sample", shortcuts: ready ? [.paste, .enter] : [])])
                 renderLayout(root)
-                let buttons = descendants(root).compactMap { $0 as? WorkbenchActionButton }
+                let views = descendants(root)
+                let buttons = views.compactMap { $0 as? WorkbenchActionButton }
                 let transfer = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-paste" })
+                let toggle = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "workbench-usb-auto-paste" } as? NSButton)
+                XCTAssertEqual(toggle.isEnabled, ready)
+                XCTAssertEqual(toggle.state, ready ? .on : .off)
+                XCTAssertGreaterThanOrEqual(toggle.frame.width, toggle.intrinsicContentSize.width)
+                XCTAssertEqual(toggle.accessibilityRole(), .checkBox)
+                XCTAssertEqual(toggle.accessibilityLabel(), toggle.title)
+                XCTAssertEqual(toggle.frame.minX, transfer.frame.minX)
+                XCTAssertEqual(toggle.frame.width, transfer.frame.width)
+                XCTAssertGreaterThan(toggle.frame.minY, transfer.frame.maxY)
+                XCTAssertFalse(buttons.contains { $0.accessibilityIdentifier() == "workbench-usb-copy-to-phone" })
+                let receive = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-copy-to-mac" })
+                XCTAssertEqual(receive.title, table.usbCopyToMac)
+                XCTAssertEqual(receive.toolTip, table.usbCopyToMacHint)
+                XCTAssertFalse(receive.isEnabled)
+                XCTAssertGreaterThan(receive.frame.minX, transfer.frame.maxX)
+                XCTAssertEqual(toggle.frame.minY, receive.frame.minY)
+                XCTAssertEqual(toggle.frame.height, receive.frame.height)
+                XCTAssertGreaterThanOrEqual(receive.frame.width, receive.requiredContentWidth)
                 let send = try XCTUnwrap(buttons.first { $0.title == table.send })
                 XCTAssertEqual(transfer.title, ready ? table.usbPaste : table.usbCopy)
                 XCTAssertEqual(transfer.toolTip, ready ? table.usbPasteHint : table.usbCopyHint)
                 XCTAssertFalse(transfer.isEnabled, "Preview must not start a USB worker")
                 XCTAssertLessThan(transfer.frame.maxX, send.frame.minX)
+                XCTAssertEqual(transfer.frame.minY, send.frame.minY)
                 XCTAssertGreaterThanOrEqual(transfer.frame.width, transfer.requiredContentWidth)
+                XCTAssertEqual(receive.frame.maxX, send.frame.maxX)
             }
         }
+    }
+
+    func testAutoPasteRespondsToClicksOnIndicatorAndLabel() throws {
+        _ = NSApplication.shared
+        let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 980), preview: true)
+        let window = NSWindow(contentRect: root.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        defer { window.close() }
+        root.loadPreview([WorkbenchDevice(id: "a", name: "A", connected: true, backend: .usb, status: "", shortcuts: [.paste])])
+        renderLayout(root)
+        let toggle = try XCTUnwrap(descendants(root).compactMap { $0 as? WorkbenchCheckbox }.first)
+        func event(_ type: NSEvent.EventType, x: CGFloat) -> NSEvent {
+            let point = toggle.convert(NSPoint(x: x, y: toggle.bounds.midY), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1)!
+        }
+        for x in [CGFloat(20), toggle.bounds.midX, toggle.bounds.width - 6] {
+            let previous = toggle.state
+            NSApp.postEvent(event(.leftMouseUp, x: x), atStart: true)
+            toggle.mouseDown(with: event(.leftMouseDown, x: x))
+            XCTAssertNotEqual(toggle.state, previous, "Click at x=\(x) should toggle auto-paste")
+        }
+        let previous = toggle.state
+        NSApp.postEvent(event(.leftMouseUp, x: -10), atStart: true)
+        NSApp.postEvent(event(.leftMouseDragged, x: -10), atStart: true)
+        toggle.mouseDown(with: event(.leftMouseDown, x: toggle.bounds.midX))
+        XCTAssertEqual(toggle.state, previous)
+        XCTAssertFalse(toggle.isHighlighted)
+    }
+
+    func testAutoPasteChoiceSurvivesRefreshAndKeyboardLossAndStaysOnItsPhone() throws {
+        _ = NSApplication.shared
+        let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
+        var first = WorkbenchDevice(id: "a", name: "A", connected: true, backend: .usb, status: "", shortcuts: [.paste])
+        let second = WorkbenchDevice(id: "b", name: "B", connected: true, backend: .ble, status: "", shortcuts: [.paste])
+        root.loadPreview([first, second])
+        let buttons = descendants(root).compactMap { $0 as? NSButton }
+        let toggle = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-auto-paste" })
+        let transfer = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-paste" })
+        let table = StringsWorkbench.current
+        toggle.performClick(nil)
+        XCTAssertEqual(transfer.title, table.usbCopy)
+        XCTAssertEqual(transfer.toolTip, table.usbCopyHint)
+        first.shortcuts = []
+        root.loadPreview([first, second])
+        XCTAssertFalse(toggle.isEnabled)
+        root.select("b")
+        XCTAssertEqual(toggle.state, .on)
+        XCTAssertEqual(transfer.title, table.usbPaste)
+        first.shortcuts = [.paste]
+        root.loadPreview([first, second])
+        root.select("a")
+        XCTAssertTrue(toggle.isEnabled)
+        XCTAssertEqual(toggle.state, .off)
+        XCTAssertEqual(transfer.title, table.usbCopy)
+        toggle.performClick(nil)
+        XCTAssertEqual(transfer.title, table.usbPaste)
+        XCTAssertEqual(transfer.toolTip, table.usbPasteHint)
     }
 
     func testMinimumHeightInspectorScrollsToAllControlsAndShortcutsHaveRoom() {

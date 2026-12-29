@@ -295,14 +295,15 @@ final class MCPOCRTests: XCTestCase {
 final class MCPKeyboardAliasTests: XCTestCase {
     func testEveryToolAdvertisesDeviceAliasAndOriginalWins() throws {
         let tools = MCPToolCatalog.tools(for: .en)
-        XCTAssertEqual(tools.count, 26)
+        XCTAssertEqual(tools.count, 27)
         for tool in tools {
             let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
             let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
             XCTAssertNotNil(properties["device_id"], "\(tool["name"]!)")
-            if tool["name"] as? String == "rediscover_pointer" {
+            if let name = tool["name"] as? String, ["rediscover_pointer", "usb_get_clipboard"].contains(name) {
                 XCTAssertEqual(Set(properties.keys), ["device", "device_id"])
-                XCTAssertEqual((tool["annotations"] as? [String: Bool])?["readOnlyHint"], false)
+                XCTAssertEqual(schema["additionalProperties"] as? Bool, false)
+                XCTAssertEqual((tool["annotations"] as? [String: Bool])?["readOnlyHint"], name == "usb_get_clipboard")
                 continue
             }
             if NativeAppManagement.Operation(rawValue: tool["name"] as? String ?? "") != nil {
@@ -324,6 +325,7 @@ final class MCPKeyboardAliasTests: XCTestCase {
         }
         let cases: [(String, [String: Any])] = [
             ("rediscover_pointer", [:]),
+            ("usb_get_clipboard", [:]),
             ("usb_paste_text", ["text": "中文，测试！"]),
             ("move_pointer", ["x": 1, "y": 2]), ("adjust_pointer", ["dx": 0, "dy": 0]),
             ("click_pointer", [:]), ("tap", ["x": 1, "y": 2]), ("long_press", ["x": 1, "y": 2]),

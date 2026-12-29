@@ -50,6 +50,14 @@ struct StringsWorkbench: LocalizedTable {
     let usbCopy: String
     let usbCopyHint: String
     let usbCopied: String
+    let usbCopyToMac: String
+    let usbCopyToMacHint: String
+    let usbClipboardReading: String
+    let usbCopiedToMac: String
+    let usbClipboardNoText: String
+    let usbClipboardTooLarge: String
+    let usbClipboardFailed: String
+    let usbCopyToMacCancelled: String
     let usbPasteHint: String
     let usbPasteWorking: String
     let usbPasteRequested: String
@@ -99,6 +107,14 @@ struct StringsWorkbench: LocalizedTable {
         usbPaste: "USB 原文粘贴", usbCopy: "USB 复制到手机",
         usbCopyHint: "原文会覆盖 iPhone 剪贴板。复制后，请在手机输入框中点“粘贴”。",
         usbCopied: "原文已复制到 iPhone，请在手机输入框中点“粘贴”。",
+        usbCopyToMac: "USB 复制到 Mac",
+        usbCopyToMacHint: "读取这台 iPhone 剪贴板中的文字，替换 Mac 剪贴板内容。",
+        usbClipboardReading: "正在通过 USB 读取 iPhone 剪贴板…",
+        usbCopiedToMac: "已复制到 Mac，可按 ⌘V 粘贴。",
+        usbClipboardNoText: "请先在 iPhone 上复制一段纯文本。",
+        usbClipboardTooLarge: "文本超过 16 KiB，请在 iPhone 上分段复制。",
+        usbClipboardFailed: "无法确认剪贴板内容，请在 iPhone 上重新复制文字。",
+        usbCopyToMacCancelled: "已取消复制到 Mac，请检查所选设备和剪贴板。",
         usbPasteHint: "USB 原文粘贴会覆盖 iPhone 剪贴板。若手机提示，请确认粘贴。",
         usbPasteWorking: "正在通过 USB 写入 iPhone 剪贴板…",
         usbPasteRequested: "原文已写入 iPhone 剪贴板，已请求粘贴。请查看手机并按提示允许粘贴。",
@@ -106,7 +122,7 @@ struct StringsWorkbench: LocalizedTable {
         usbPasteIdentity: "无法确认 USB 设备身份，请重新检查所选 iPhone。",
         usbPasteTooLarge: "原文超过 USB 单次传输上限，请缩短后再粘贴。",
         usbPasteUnconfirmed: "无法核实 iPhone 剪贴板内容，请检查手机后再继续。",
-        usbPasteBusy: "这台 iPhone 正在传输原文，请等待完成。",
+        usbPasteBusy: "这台 iPhone 正在传输剪贴板内容，请等待完成。",
         usbPasteKeyUnconfirmed: "原文已复制到 iPhone，粘贴按键结果未知。请检查输入框。",
         keyboardUnsupported: "键盘无法输入部分字符。请用“USB 原文粘贴”传输完整文本。",
         pasteHint: "发送 ⌘V，粘贴 iPhone 剪贴板中已有的内容。",
@@ -143,9 +159,17 @@ struct StringsWorkbench: LocalizedTable {
         recordingEncodingFailed: "The video could not be encoded.",
         independent: "Separate window", expand: "Expand", closeIndependent: "Close separate window",
         removeDeviceCard: "Remove device card", textInput: "Text input", send: "Send text",
-        usbPaste: "Paste via USB", usbCopy: "Copy via USB",
+        usbPaste: "Paste via USB", usbCopy: "Copy to iPhone",
         usbCopyHint: "Replaces the iPhone clipboard. Tap Paste in the text field on the phone after copying.",
         usbCopied: "Text copied to iPhone. Tap Paste in the text field on the phone.",
+        usbCopyToMac: "Copy to Mac",
+        usbCopyToMacHint: "Copy text from this iPhone over USB, replacing the Mac clipboard.",
+        usbClipboardReading: "Reading the iPhone clipboard over USB…",
+        usbCopiedToMac: "Copied to Mac. Press ⌘V to paste.",
+        usbClipboardNoText: "Copy a single plain text selection on the iPhone first.",
+        usbClipboardTooLarge: "Text exceeds 16 KiB. Copy a smaller selection on the iPhone.",
+        usbClipboardFailed: "Could not confirm the clipboard contents. Copy the text again on the iPhone.",
+        usbCopyToMacCancelled: "Copy to Mac cancelled. Check the selected device and clipboard.",
         usbPasteHint: "USB paste replaces the iPhone clipboard. Allow paste on the phone if prompted.",
         usbPasteWorking: "Writing to the iPhone clipboard over USB…",
         usbPasteRequested: "Text copied to iPhone. Paste requested. Check the phone and allow paste if prompted.",
@@ -153,7 +177,7 @@ struct StringsWorkbench: LocalizedTable {
         usbPasteIdentity: "USB identity unconfirmed. Check the selected iPhone.",
         usbPasteTooLarge: "Text exceeds the USB transfer limit. Shorten it and paste again.",
         usbPasteUnconfirmed: "Could not verify the iPhone clipboard. Check the phone before continuing.",
-        usbPasteBusy: "A text transfer to this iPhone is in progress. Wait for it to finish.",
+        usbPasteBusy: "A clipboard transfer is in progress on this iPhone. Wait for it to finish.",
         usbPasteKeyUnconfirmed: "Text copied to iPhone. Paste shortcut delivery is uncertain. Check the field.",
         keyboardUnsupported: "Some characters cannot be typed. Use Paste via USB to transfer the full text.",
         pasteHint: "Send ⌘V to paste the current iPhone clipboard.", ai: "AI connection",
