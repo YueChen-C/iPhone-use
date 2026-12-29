@@ -16,7 +16,6 @@ https://github.com/user-attachments/assets/e4aa9473-3236-4573-9841-bfbf83e248e1
 
 - **Multi-device USB mirroring:** View and control multiple iPhones individually in one native macOS workbench.
 - **Mac mouse and keyboard:** Click, drag, scroll, and type. Choose Bluetooth or experimental USB touch per device.
-- **Two-way USB clipboard** lets you paste Unicode text on iPhone or choose **Copy to Mac** after copying text on the phone. Requires Developer Mode and a compatible developer disk image. USB Touch is optional.
 - **App management:** Open **Quick controls → App Management** for the selected device. The list includes third-party and user-facing system apps, not hidden system components. Search by app name or bundle ID, then launch or force quit an app. The list refreshes when opened, on demand, and after an action. Running means the main process exists, not that the app is in the foreground. Process status and app actions require Apple developer services. On iOS 15/16, Xcode is not required: if neither a mounted nor a matching local developer image is available, iPhone Use downloads a checksum-pinned image from Gitee and attempts to mount it. Unavailable states are shown as Unknown.
 - **AI and script automation:** Use MCP or the local HTTP API to select a device, capture its screen, and run actions.
 

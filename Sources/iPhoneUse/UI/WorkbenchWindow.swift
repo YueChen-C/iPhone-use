@@ -253,8 +253,9 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
     private let api = WorkbenchActionButton()
     private let guide = WorkbenchActionButton()
     private let send = WorkbenchActionButton()
-    private let usbPaste = WorkbenchActionButton()
-    private let usbCopyToPhone = WorkbenchActionButton()
+    private let usbTransfer = NSComboButton(title: "", menu: NSMenu(), target: nil, action: nil)
+    private let usbPasteItem = NSMenuItem(title: "", action: #selector(pasteUSBText), keyEquivalent: "")
+    private let usbCopyItem = NSMenuItem(title: "", action: #selector(copyUSBText), keyEquivalent: "")
     private let usbCopyToMac = WorkbenchActionButton()
     private let paste = WorkbenchActionButton()
     private let text = NSTextField()
@@ -293,7 +294,7 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             selectedTitle, targetHint, targetChip, deviceDetail, captureTitle, connection, status,
             backendTitle, backend, backendHelp, recalibrateButton, recalibrationStatus, controlsTitle, inputReady, controlHint,
             manageApps,
-            textTitle, textBackground, text, send, usbPaste, usbCopyToPhone, usbCopyToMac, paste, help, aiCard, inspectorRule,
+            textTitle, textBackground, text, send, usbTransfer, usbCopyToMac, paste, help, aiCard, inspectorRule,
         ].forEach(inspector.addSubview)
         listScroll.documentView = listDocument
         listScroll.hasVerticalScroller = true
@@ -387,15 +388,19 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         send.appearanceStyle = .solid
         send.symbolName = "arrow.right"
         send.font = .systemFont(ofSize: 10)
-        for button in [usbPaste, usbCopyToPhone, usbCopyToMac] {
-            button.appearanceStyle = .outline
-            button.font = .systemFont(ofSize: 10)
+        usbTransfer.style = .split
+        usbTransfer.controlSize = .large
+        usbTransfer.font = .systemFont(ofSize: 10)
+        usbTransfer.image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: nil)
+        usbTransfer.identifier = .init("workbench-usb-paste")
+        usbTransfer.target = self
+        usbTransfer.menu.autoenablesItems = false
+        for item in [usbPasteItem, usbCopyItem] {
+            item.target = self
+            usbTransfer.menu.addItem(item)
         }
-        usbPaste.symbolName = "cable.connector"
-        usbPaste.setAccessibilityIdentifier("workbench-usb-paste")
-        usbCopyToPhone.symbolName = "iphone"
-        usbCopyToPhone.setAccessibilityIdentifier("workbench-usb-copy-to-phone")
-        usbCopyToPhone.invoke = { [weak self] in self?.sendText(.usbCopy) }
+        usbCopyToMac.appearanceStyle = .outline
+        usbCopyToMac.font = .systemFont(ofSize: 10)
         usbCopyToMac.symbolName = "macbook"
         usbCopyToMac.setAccessibilityIdentifier("workbench-usb-copy-to-mac")
         usbCopyToMac.invoke = { [weak self] in self?.sendText(.usbRead) }
@@ -404,7 +409,6 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         paste.font = .systemFont(ofSize: 10)
         api.invoke = { [weak self] in self?.showInfo(.api) }
         send.invoke = { [weak self] in self?.sendText(.keyboard) }
-        usbPaste.invoke = { [weak self] in self?.sendText(.usbPaste) }
         paste.invoke = { [weak self] in self?.perform(.paste) }
         let shortcuts: [ControlShortcut] = [.home, .search, .power, .volumeDown, .volumeUp, .enter, .inputMethod]
         for shortcut in shortcuts {
@@ -662,14 +666,24 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         paste.isEnabled = available.contains(.paste) && pending == nil
         send.isEnabled = available.contains(.enter) && hasDraft
         let canPaste = preview ? state.selected?.shortcuts.contains(.paste) == true : available.contains(.paste)
+        // Keyboard shortcuts temporarily disappear while a transfer is in flight.
+        // Keep the primary action stable until the selected phone is idle again.
+        if pending == nil {
+            usbTransfer.action = canPaste ? #selector(pasteUSBText) : #selector(copyUSBText)
+        }
+        let offersPaste = usbTransfer.action == #selector(pasteUSBText)
+        usbTransfer.title = offersPaste ? t.usbPaste : t.usbCopy
+        usbTransfer.setAccessibilityLabel(usbTransfer.title)
+        usbTransfer.toolTip = offersPaste ? t.usbPasteHint : t.usbCopyHint
         help.stringValue = switch pending {
         case .usbRead: t.usbClipboardReading
         case .usbPaste, .usbCopy: t.usbPasteWorking
-        default: canPaste ? t.usbPasteHint : t.usbCopyHint
+        default: offersPaste ? t.usbPasteHint : t.usbCopyHint
         }
         let canTransfer = targetReady && pending == nil && currentController?.controlView.canTransferText == true
-        usbPaste.isEnabled = canTransfer && hasDraft && canPaste
-        usbCopyToPhone.isEnabled = canTransfer && hasDraft
+        usbTransfer.isEnabled = canTransfer && hasDraft
+        usbPasteItem.isEnabled = usbTransfer.isEnabled && canPaste
+        usbCopyItem.isEnabled = usbTransfer.isEnabled
         usbCopyToMac.isEnabled = canTransfer
         footer.stringValue =
             message.isEmpty
@@ -814,14 +828,17 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         controller.controlView.performShortcut(shortcut)
     }
 
+    @objc private func pasteUSBText() { sendText(.usbPaste) }
+    @objc private func copyUSBText() { sendText(.usbCopy) }
+
     private func sendText(_ action: PhoneControlView.TextAction) {
-        let button = switch action {
-        case .keyboard: send
-        case .usbPaste: usbPaste
-        case .usbCopy: usbCopyToPhone
-        case .usbRead: usbCopyToMac
+        let enabled = switch action {
+        case .keyboard: send.isEnabled
+        case .usbPaste: usbPasteItem.isEnabled
+        case .usbCopy: usbCopyItem.isEnabled
+        case .usbRead: usbCopyToMac.isEnabled
         }
-        guard button.isEnabled,
+        guard enabled,
               let id = state.selectedID, let controller = controllers[id], textInFlight[id] == nil else { return }
         let value = action == .usbRead ? "" : text.stringValue
         let draftRevision = draftRevisions[id, default: 0]
@@ -1019,12 +1036,8 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         manageApps.title = WorkbenchAppManager.title(language)
         manageApps.setAccessibilityLabel(manageApps.title)
         textTitle.stringValue = t.textInput
-        usbPaste.title = t.usbPaste
-        usbPaste.setAccessibilityLabel(t.usbPaste)
-        usbPaste.toolTip = t.usbPasteHint
-        usbCopyToPhone.title = t.usbCopy
-        usbCopyToPhone.setAccessibilityLabel(t.usbCopy)
-        usbCopyToPhone.toolTip = t.usbCopyHint
+        usbPasteItem.title = t.usbPaste
+        usbCopyItem.title = zh ? "仅复制到手机" : "Copy to iPhone Only"
         usbCopyToMac.title = t.usbCopyToMac
         usbCopyToMac.setAccessibilityLabel(t.usbCopyToMac)
         usbCopyToMac.toolTip = t.usbCopyToMacHint
@@ -1200,11 +1213,11 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         paste.frame = NSRect(x: iw - 14 - pasteWidth, y: 495 + textOffset, width: pasteWidth, height: 26)
         textBackground.frame = NSRect(x: 22, y: 525 + textOffset, width: inner, height: 65)
         text.frame = NSRect(x: 33, y: 537 + textOffset, width: inner - 22, height: 44)
-        let textButtonWidth = (inner - 8) / 2
-        for (index, button) in [usbPaste, send, usbCopyToPhone, usbCopyToMac].enumerated() {
-            button.frame = NSRect(x: 22 + CGFloat(index % 2) * (textButtonWidth + 8),
-                                  y: 598 + textOffset + CGFloat(index / 2) * 39, width: textButtonWidth, height: 31)
-        }
+        let sendWidth = max(106, send.requiredContentWidth)
+        let transferRect = NSRect(x: 22, y: 598 + textOffset, width: inner - 8 - sendWidth, height: 31)
+        usbTransfer.frame = usbTransfer.frame(forAlignmentRect: transferRect)
+        send.frame = NSRect(x: iw - 22 - sendWidth, y: 598 + textOffset, width: sendWidth, height: 31)
+        usbCopyToMac.frame = NSRect(x: 22, y: 637 + textOffset, width: inner, height: 31)
         help.frame = NSRect(x: 22, y: 678 + textOffset, width: inner, height: 35)
         aiCard.frame = NSRect(x: 22, y: max(729 + textOffset, inspector.bounds.height - 135), width: inner, height: 114)
         updateActivity()

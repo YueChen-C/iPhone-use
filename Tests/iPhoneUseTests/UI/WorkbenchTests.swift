@@ -754,7 +754,7 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertFalse(PhoneControlView.TextAction.usbRead.needsKeyboard)
     }
 
-    func testUSBCopyButtonsRemainVisibleWithAndWithoutAKeyboardAndFitBesideEachOther() throws {
+    func testUSBTransferDefaultsToPasteOnlyWithAKeyboardAndKeepsCopyInMenu() throws {
         _ = NSApplication.shared
         let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
         let table = StringsWorkbench.current
@@ -763,26 +763,33 @@ final class WorkbenchNativeViewTests: XCTestCase {
                 root.loadPreview([WorkbenchDevice(id: "a", name: "Phone", connected: true, backend: backend,
                     status: "sample", shortcuts: ready ? [.paste, .enter] : [])])
                 renderLayout(root)
-                let buttons = descendants(root).compactMap { $0 as? WorkbenchActionButton }
-                let transfer = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-paste" })
+                let views = descendants(root)
+                let buttons = views.compactMap { $0 as? WorkbenchActionButton }
+                let transfer = try XCTUnwrap(views.first { $0.identifier?.rawValue == "workbench-usb-paste" } as? NSComboButton)
+                XCTAssertEqual(transfer.style, .split)
+                XCTAssertEqual(transfer.menu.items.count, 2)
+                let paste = try XCTUnwrap(transfer.menu.item(at: 0))
+                let copy = try XCTUnwrap(transfer.menu.item(at: 1))
+                XCTAssertEqual(paste.title, table.usbPaste)
+                XCTAssertNotEqual(paste.action, copy.action)
+                XCTAssertTrue(paste.target === root && copy.target === root && transfer.target === root)
+                XCTAssertEqual(transfer.action, ready ? paste.action : copy.action)
+                XCTAssertFalse(transfer.menu.autoenablesItems)
+                XCTAssertFalse(copy.isEnabled || paste.isEnabled, "Preview must not start a USB worker")
+                XCTAssertFalse(buttons.contains { $0.accessibilityIdentifier() == "workbench-usb-copy-to-phone" })
                 let receive = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-copy-to-mac" })
-                let copy = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "workbench-usb-copy-to-phone" })
-                XCTAssertEqual(copy.title, table.usbCopy)
-                XCTAssertEqual(copy.toolTip, table.usbCopyHint)
-                XCTAssertFalse(copy.isEnabled)
-                XCTAssertLessThan(copy.frame.maxX, receive.frame.minX)
-                XCTAssertGreaterThanOrEqual(copy.frame.width, copy.requiredContentWidth)
                 XCTAssertEqual(receive.title, table.usbCopyToMac)
                 XCTAssertEqual(receive.toolTip, table.usbCopyToMacHint)
                 XCTAssertFalse(receive.isEnabled)
                 XCTAssertGreaterThan(receive.frame.minY, transfer.frame.maxY)
                 XCTAssertGreaterThanOrEqual(receive.frame.width, receive.requiredContentWidth)
                 let send = try XCTUnwrap(buttons.first { $0.title == table.send })
-                XCTAssertEqual(transfer.title, table.usbPaste)
-                XCTAssertEqual(transfer.toolTip, table.usbPasteHint)
+                XCTAssertEqual(transfer.title, ready ? table.usbPaste : table.usbCopy)
+                XCTAssertEqual(transfer.toolTip, ready ? table.usbPasteHint : table.usbCopyHint)
                 XCTAssertFalse(transfer.isEnabled, "Preview must not start a USB worker")
                 XCTAssertLessThan(transfer.frame.maxX, send.frame.minX)
-                XCTAssertGreaterThanOrEqual(transfer.frame.width, transfer.requiredContentWidth)
+                XCTAssertGreaterThanOrEqual(transfer.alignmentRect(forFrame: transfer.frame).width, transfer.intrinsicContentSize.width)
+                XCTAssertEqual(receive.frame.maxX, send.frame.maxX)
             }
         }
     }
