@@ -156,7 +156,6 @@ final class USBTouchSession {
     private var keyboard: USBKeyboardState?
     private var buttons: USBHardwareButtonState?
     var supportsButtons: Bool { buttons != nil }
-    private var displayMaySleep = false
     private var lastDisplayCheck: TimeInterval = -.infinity
     private var downSince: TimeInterval?
     var interrupted: () -> Bool = { false }
@@ -376,7 +375,7 @@ final class USBTouchSession {
         do {
             let size = try readDisplay()
             guard size == (width, height) else { throw AXDTX.Failure("USB display changed; reprepare required") }
-            lastDisplayCheck = now(); displayMaySleep = false
+            lastDisplayCheck = now()
         } catch { cancel(); throw error }
     }
     private func validateHeldContact() throws {
@@ -388,10 +387,13 @@ final class USBTouchSession {
         }
     }
     func tick() throws {
-        // Power can legitimately turn the display off. Release verification
-        // must not depend on backlight; coordinate input still checks it anew.
-        if !displayMaySleep || contact.point != nil { try validateHeldContact() }
-        if let point = contact.point { try contact.move(point) }
+        // Auto-lock, a physical side-button press, or Indigo Power can turn the
+        // display off while idle. Release verification and idle keepalive must
+        // not depend on backlight; held drags and new coordinate/keyboard inputs
+        // still verify the active display before sending reports.
+        guard let point = contact.point else { return }
+        try validateHeldContact()
+        try contact.move(point)
     }
     func cancel() { contact.cancel(); keyboard?.cancel(); buttons?.cancel(); downSince = nil }
     func finish() throws {
@@ -412,7 +414,6 @@ final class USBTouchSession {
         if let button = USBHardwareButton(rawValue: operation) {
             guard let buttons else { throw AXDTX.Failure("USB Indigo button service unavailable") }
             guard contact.point == nil, contact.releaseConfirmed else { throw AXDTX.Failure("USB pointer busy or release unconfirmed") }
-            if button == .power { displayMaySleep = true }
             try buttons.press(button, interrupted: interrupted)
             return
         }
