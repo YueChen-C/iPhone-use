@@ -1327,4 +1327,17 @@ final class WorkbenchNativeViewTests: XCTestCase {
         XCTAssertTrue(gate.notePresentationChanged())
     }
 
+    func testInspectorHidesStaleEmbeddedGuidanceWhenDeviceIsOpenInIndependentWindow() {
+        _ = NSApplication.shared
+        let root = WorkbenchRootView(frame: NSRect(x: 0, y: 0, width: 1080, height: 700), preview: true)
+        let device = WorkbenchDevice(id: "phone-a", name: "iPhone Pro", connected: true, backend: .usb, status: "ready")
+        root.loadPreview([device], connectionStatuses: ["phone-a": .connecting], independentIDs: ["phone-a"])
+        renderLayout(root)
+        let inspectorScroll = root.subviews.compactMap { $0 as? NSScrollView }.first!
+        let inspector = inspectorScroll.documentView!
+        XCTAssertTrue(inspector.subviews.compactMap { $0 as? ControlConnectionOverlay }.isEmpty)
+        let labels = descendants(inspector).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(labels.contains(StringsWorkbench.current.independent))
+    }
+
 }

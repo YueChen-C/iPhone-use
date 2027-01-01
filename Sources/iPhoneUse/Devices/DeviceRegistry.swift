@@ -173,6 +173,9 @@ final class DeviceRegistry {
             self?.scheduleMatch()
         }
         DeviceLockMonitor.shared.onUsableFrameRestored = { [weak self] screenID in
+            if let device = self?.all().first(where: { $0.id == screenID }) {
+                USBInputController.shared.handleWakeObservation(for: device, frameRestored: true)
+            }
             self?.scheduleMatch(usableScreenID: screenID)
             self?.matchQueue.async {
                 guard let self, let device = self.all().first(where: { $0.id == screenID }),
@@ -181,6 +184,11 @@ final class DeviceRegistry {
                 else { return }
                 self.automaticallyCalibrate(device, retry: true)
             }
+        }
+        DeviceLockMonitor.shared.onUnlockedFrameObserved = { [weak self] screenID, receivedAt in
+            guard let device = self?.all().first(where: { $0.id == screenID }) else { return }
+            USBInputController.shared.handleWakeObservation(
+                for: device, frameRestored: false, unlockedFrameAt: receivedAt)
         }
         DeviceLockMonitor.shared.start()
         let timer = DispatchSource.makeTimerSource(queue: matchQueue)
