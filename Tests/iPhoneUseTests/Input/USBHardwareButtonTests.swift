@@ -139,6 +139,49 @@ final class USBHardwareButtonTests: XCTestCase {
         XCTAssertEqual(sends, [1, 2])
     }
 
+    func testAutoLockWhileIdlePreservesSessionForButtonWakeAndHeldContactStillCancelsOnSleep() throws {
+        var off = true, time = 0.0
+        var buttonEvents: [String] = []
+        var touchStates: [Bool] = []
+        let session = USBTouchSession(physicalID: "fixture", dimensions: (1170, 2532), surface: 7,
+            readDisplay: {
+                if off { throw USBPreparationFailure(.displayUnavailable, "backlight off") }
+                return (1170, 2532)
+            },
+            ping: {},
+            send: { _, down in touchStates.append(down) },
+            now: { time },
+            sleep: { time += $0 },
+            sendButton: { button, state in
+                buttonEvents.append("\(button.rawValue):\(state)")
+                if button == .power && state == 2 { off = false }
+            },
+            pingButtons: {})
+
+        // Natural auto-lock (without pressing Indigo Power first) must not kill an idle worker.
+        for _ in 0..<5 {
+            time += 1.0
+            try session.tick()
+        }
+        // Coordinate touch is still gated while the backlight remains off.
+        XCTAssertThrowsError(try session.execute("down", points: [.init(x: 0.5, y: 0.5)], duration: 0))
+        XCTAssertTrue(touchStates.isEmpty)
+
+        // Hardware Power button can still wake the sleeping phone, after which touch works immediately.
+        try session.execute("power", points: [], duration: 0)
+        XCTAssertEqual(buttonEvents, ["power:1", "power:2"])
+        XCTAssertFalse(off)
+
+        try session.execute("down", points: [.init(x: 0.5, y: 0.5)], duration: 0)
+        XCTAssertEqual(touchStates, [true])
+
+        // If the display turns off while a touch contact IS held, tick() must release and fail closed.
+        off = true
+        time += 1.0
+        XCTAssertThrowsError(try session.tick())
+        XCTAssertEqual(touchStates, [true, false])
+    }
+
     func testPublicToolsAndActMapHardwareButtonsToDedicatedRoutes() throws {
         for button in USBHardwareButton.allCases {
             for language: AppLanguage in [.en, .zh] {
