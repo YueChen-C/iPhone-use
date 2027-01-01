@@ -69,6 +69,7 @@ final class DeviceLockMonitor {
     private var timer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "iphone-use.device-lock-monitor", qos: .utility)
     var onUsableFrameRestored: ((String) -> Void)?
+    var onUnlockedFrameObserved: ((String, TimeInterval) -> Void)?
 
     func start() {
         guard timer == nil else { return }
@@ -84,6 +85,7 @@ final class DeviceLockMonitor {
                 // UID. No OCR or image conversion runs on a video callback.
                 let screen = screens.first { $0.id == request.physicalID }
                 let state: DeviceLockState
+                var unlockedReceivedAt: TimeInterval?
                 let manager = ScreenCaptureManager.shared
                 if let screen, manager.identityState == .singleDevice || manager.identityVerified(for: screen),
                     let snapshot = screen.observationFrame()
@@ -92,6 +94,7 @@ final class DeviceLockMonitor {
                         state = .paused
                     } else {
                         state = autoreleasepool { LockScreenRecognition.read(snapshot.buffer) }
+                        if state == .notDetected { unlockedReceivedAt = snapshot.receivedAt }
                     }
                 } else {
                     state = .unknown
@@ -100,6 +103,7 @@ final class DeviceLockMonitor {
                     self.observations.complete(request, state: state, now: ProcessInfo.processInfo.systemUptime)
                 }
                 if retryMatching { self.onUsableFrameRestored?(request.physicalID) }
+                else if let unlockedReceivedAt { self.onUnlockedFrameObserved?(request.physicalID, unlockedReceivedAt) }
             }
         }
         self.timer = timer

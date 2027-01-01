@@ -467,7 +467,9 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
                 WorkbenchDevice(
                     id: device.id, name: device.screen.name, connected: true,
                     backend: USBInputController.shared.selected(device.id),
-                    status: controllers[device.id]?.inputStatus ?? StringsWorkbench.current.waitingInput,
+                    status: independentIDs.contains(device.id)
+                        ? StringsWorkbench.current.independent
+                        : (controllers[device.id]?.inputStatus ?? StringsWorkbench.current.waitingInput),
                     shortcuts: independentIDs.contains(device.id)
                         ? [] : (controllers[device.id]?.availableShortcuts ?? []),
                     detail: hardwareIdentities[device.id].map { "\($0.displayName) · iOS \($0.productVersion)" } ?? "",
@@ -613,9 +615,15 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
             state.selected.map { $0.connected ? (zh ? "●  USB · 已连接" : "●  USB · Connected") : t.disconnected } ?? "—"
         connection.textColor = WorkbenchTheme.green
         deviceDetail.stringValue = state.selected.map { $0.detail.isEmpty ? "USB · \(t.usbPicture)" : $0.detail } ?? "—"
-        inputReady.stringValue =
-            state.selected?.shortcuts.isEmpty == false ? (zh ? "已就绪" : "Ready") : (zh ? "待配置" : "Not ready")
-        inputReady.textColor = state.selected?.shortcuts.isEmpty == false ? WorkbenchTheme.faint : WorkbenchTheme.amber
+        let selectedInIndependentWindow = state.selectedID.map(independentIDs.contains) == true
+        if selectedInIndependentWindow {
+            inputReady.stringValue = t.independent
+            inputReady.textColor = WorkbenchTheme.faint
+        } else {
+            inputReady.stringValue =
+                state.selected?.shortcuts.isEmpty == false ? (zh ? "已就绪" : "Ready") : (zh ? "待配置" : "Not ready")
+            inputReady.textColor = state.selected?.shortcuts.isEmpty == false ? WorkbenchTheme.faint : WorkbenchTheme.amber
+        }
         renderPointerCheck()
         status.isHidden = true
         status.stringValue =
@@ -637,7 +645,12 @@ final class WorkbenchRootView: WorkbenchSurface, NSSearchFieldDelegate, NSTextFi
         canvasHint.isHidden = state.pageCount > 1
         updateActivity()
         let currentController = state.selectedID.flatMap { controllers[$0] }
-        let guidance = state.selectedID.flatMap { preview ? previewGuidance[$0] : controllers[$0]?.connectionGuidanceView }
+        let guidance: ControlConnectionOverlay? = state.selectedID.flatMap { id in
+            guard !independentIDs.contains(id) else { return nil }
+            if preview { return previewGuidance[id] }
+            guard let controller = controllers[id], controller.controlView.isRendering else { return nil }
+            return controller.connectionGuidanceView
+        }
         if mountedGuidance !== guidance {
             mountedGuidance?.onLayoutChanged = nil
             mountedGuidance?.removeFromSuperview()

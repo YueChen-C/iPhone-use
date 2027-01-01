@@ -77,4 +77,58 @@ final class USBInputShutdownTests: XCTestCase {
             XCTAssertTrue(controller.stop(waitTimeout: 1))
         }
     }
+
+    func testUnpreparedStatusDoesNotMaskUnverifiedCaptureAsPreparing() {
+        let ineligible = USBInputController.unpreparedStatus(captureEligible: false)
+        XCTAssertEqual(ineligible["state"] as? String, InputBackendReadiness.identityUnverified.rawValue)
+        XCTAssertEqual(ineligible["reason"] as? String, USBPreparationFailure.Reason.identityMismatch.rawValue)
+        let presentation = ControlUSBPresentation(snapshot: ineligible, inputReady: false, hasScreen: true)
+        XCTAssertEqual(presentation.state, .identityUnverified)
+        XCTAssertTrue(presentation.offersPreparationRetry)
+
+        let eligible = USBInputController.unpreparedStatus(captureEligible: true)
+        XCTAssertEqual(eligible["state"] as? String, InputBackendReadiness.preparing.rawValue)
+    }
+
+    func testWakeRecoveryRetriesOnlyPreSessionTransientGatesAndPreventsLoops() {
+        for reason in [USBPreparationFailure.Reason.deviceLocked, .displayUnavailable,
+                       .connectionUnavailable, .timedOut] {
+            var gate = USBWakeRecoveryGate()
+            let capture = UUID()
+
+            // Stale unlocked frame (> 5s old) or sub-second cooldown must not trigger retry.
+            XCTAssertFalse(gate.permitsRetry(
+                captureID: capture, becameReady: false, reason: reason,
+                failedAt: 10, frameRestored: false, unlockedFrameAt: 5.5, now: 12))
+            XCTAssertFalse(gate.permitsRetry(
+                captureID: capture, becameReady: false, reason: reason,
+                failedAt: 10, frameRestored: false, unlockedFrameAt: 10.2, now: 10.5))
+            // Fresh unlocked frame (including static home screen unlocked mid-prepare) retries once.
+            XCTAssertTrue(gate.permitsRetry(
+                captureID: capture, becameReady: false, reason: reason,
+                failedAt: 10.2, frameRestored: false, unlockedFrameAt: 10.1, now: 11.3))
+            // Steady frames on the same capture (e.g. unlocked in landscape) must never loop.
+            XCTAssertFalse(gate.permitsRetry(
+                captureID: capture, becameReady: false, reason: reason,
+                failedAt: 12, frameRestored: false, unlockedFrameAt: 13.0, now: 13.5))
+            // A confirmed lock/pause -> usable frame transition clears the guard and permits retry.
+            XCTAssertTrue(gate.permitsRetry(
+                captureID: capture, becameReady: false, reason: reason,
+                failedAt: 12, frameRestored: true, now: 16))
+        }
+
+        // Sessions that already became ready or non-transient failures never auto-retry.
+        var gate = USBWakeRecoveryGate()
+        let capture = UUID()
+        XCTAssertFalse(gate.permitsRetry(
+            captureID: capture, becameReady: true, reason: .displayUnavailable,
+            failedAt: 20, frameRestored: true, now: 25))
+        for reason in [USBPreparationFailure.Reason.serviceUnavailable, .touchscreenUnavailable,
+                       .hostUnavailable, .hostUnsupported, .identityUnavailable, .identityMismatch,
+                       .workerDisconnected, .workerProtocol, .unknown] {
+            XCTAssertFalse(gate.permitsRetry(
+                captureID: capture, becameReady: false, reason: reason,
+                failedAt: 20, frameRestored: true, now: 25))
+        }
+    }
 }

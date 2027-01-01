@@ -110,6 +110,13 @@ if mode == "launch-usb" {
     try wait("explicit BLE return") { launch.permitsBLE(id, generation: nil) }
     launch.captureDidChange()
     try require(launch.selected(id) == .ble, "capture refresh replayed the startup request")
+    let pendingID = UUID().uuidString
+    let pendingDevice = Device(id: pendingID, screen: ScreenCaptureSession())
+    capture.setVerified(false, for: pendingID)
+    try require(launch.applyDefault(physicalID: pendingID, version: "26.5"), "default USB route")
+    launch.refresh(pendingDevice)
+    try require(launch.status(pendingDevice)["state"] as? String == "identityUnverified",
+                "unverified USB capture reported stuck preparing instead of identityUnverified")
     try require(launch.stop(), "launch USB stop")
     defaults.removePersistentDomain(forName: suite)
     print("mode=launch-usb opaqueCapture=true verifiedTargetOnly=true preferencePreserved=true hardware=simulated")

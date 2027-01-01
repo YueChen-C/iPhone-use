@@ -14,6 +14,7 @@ final class USBInputController {
     private var selectionRequests: [String: UUID] = [:]
     private var launchUSBUDID: String?
     private var refreshing: Set<String> = []
+    private var wakeRecovery = USBWakeRecoveryGate()
     private struct Inspection: Equatable {
         let capture: UUID
         let udid: String
@@ -186,6 +187,7 @@ final class USBInputController {
             let generation = state.begin(backend); selections[device.id] = state
             if expectedGeneration == nil {
                 preferences?.save(backend, physicalID: device.id)
+                wakeRecovery.reset(captureID: device.screen.associationIdentity)
             }
             let previous = entries.removeValue(forKey: device.id)
             if let previous { retiring[device.id, default: []].append(previous) }
@@ -229,6 +231,46 @@ final class USBInputController {
             } else { input?.retire() }
         }
     }
+    private func canPrepareCurrentCapture(for device: Device) -> Bool {
+        guard ScreenCaptureManager.shared.isCurrent(device.screen),
+              ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen),
+              let bound = USBPhysicalIdentity.shared.knownUDID(for: device.id) else { return false }
+        if let profile = ScreenCaptureManager.shared.profileIdentity(for: device.screen), profile != bound {
+            return false
+        }
+        return true
+    }
+
+    static func unpreparedStatus(captureEligible: Bool) -> [String: Any] {
+        guard !captureEligible else {
+            return ["backend": "usb", "state": InputBackendReadiness.preparing.rawValue, "capabilities": []]
+        }
+        return ["backend": "usb", "state": InputBackendReadiness.identityUnverified.rawValue,
+                "reason": USBPreparationFailure.Reason.identityMismatch.rawValue,
+                "capabilities": [], "requiresCalibration": false, "sessionCurrent": false,
+                "detail": "USB capture or physical identity is awaiting verification"]
+    }
+
+    func handleWakeObservation(for device: Device, frameRestored: Bool,
+                               unlockedFrameAt: TimeInterval? = nil,
+                               now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let candidate = lock.withLock { () -> USBDeviceInput? in
+            guard !stopped, selections[device.id]?.permits(.usb) == true,
+                  let entry = entries[device.id], !entry.isRetired,
+                  entry.captureID == device.screen.associationIdentity else { return nil }
+            let snapshot = entry.wakeRecoveryEvidence
+            guard wakeRecovery.permitsRetry(
+                captureID: entry.captureID, becameReady: snapshot.becameReady,
+                reason: snapshot.reason, failedAt: snapshot.failedAt,
+                frameRestored: frameRestored, unlockedFrameAt: unlockedFrameAt, now: now
+            ) else { return nil }
+            return entry
+        }
+        guard let candidate else { return }
+        candidate.retire()
+        refresh(device)
+    }
+
     func refresh(_ device: Device) {
         let allowed = lock.withLock { !stopped && selections[device.id]?.permits(.usb) == true }
         guard allowed else { return }
@@ -238,9 +280,7 @@ final class USBInputController {
         }
         // Startup capture objects exist before physical/display identity is
         // confirmed. Wait without inspecting or latching a preparation failure.
-        guard ScreenCaptureManager.shared.permitsPointerAssociation(for: device.screen),
-              let bound = USBPhysicalIdentity.shared.knownUDID(for: device.id) else { return }
-        if let profile = ScreenCaptureManager.shared.profileIdentity(for: device.screen), profile != bound { return }
+        guard canPrepareCurrentCapture(for: device) else { return }
         // Launch selection also needs preflight, without blocking a 30Hz UI tick
         // or launching duplicate inspections before the first one completes.
         let generation = lock.withLock { () -> UUID? in
@@ -369,7 +409,9 @@ final class USBInputController {
                     "sessionCurrent": false]
         }
         guard state?.backend == .usb else { return ["backend": "ble"] }
-        return input(device)?.status ?? ["backend": "usb", "state": "preparing", "capabilities": []]
+        if let active = input(device) { return active.status }
+        let activelyRefreshing = lock.withLock { refreshing.contains(device.id) }
+        return Self.unpreparedStatus(captureEligible: activelyRefreshing || canPrepareCurrentCapture(for: device))
     }
     /// Close admission first, then wait for transitions, preparation and every
     /// current/retiring worker's release/PING AND exit. A bounded timeout is a
@@ -416,6 +458,8 @@ final class USBDeviceInput {
     private let queue: DispatchQueue
     private var client: USBTouchClient?
     private var preparationStarted = false
+    private var becameReady = false
+    private var failedAt: TimeInterval?
     private var readiness: InputBackendReadiness = .preparing
     private var preparationFailure: USBPreparationFailure?
     private var retired = false
@@ -440,6 +484,12 @@ final class USBDeviceInput {
         isReady && lock.withLock { client?.supportsKeyboard == true }
     }
     var isButtonsReady: Bool { isReady && lock.withLock { client?.supportsButtons == true } }
+    var wakeRecoveryEvidence: (becameReady: Bool, reason: USBPreparationFailure.Reason?, failedAt: TimeInterval?) {
+        lock.withLock {
+            let failure = retired ? nil : (preparationFailure ?? client?.error)
+            return (becameReady, failure?.reason, failedAt)
+        }
+    }
     var status: [String: Any] {
         let captureValid = screenValid
         return lock.withLock {
@@ -481,13 +531,24 @@ final class USBDeviceInput {
                     if retired { fresh.close() }
                 }
                 try fresh.waitUntilReady()
-                guard screenValid, let screen, let size = screen.size, let dimensions = fresh.dimensions,
+                var resolvedSize = screen?.size
+                if resolvedSize == nil {
+                    let frameDeadline = ProcessInfo.processInfo.systemUptime + 4.0
+                    while resolvedSize == nil, screenValid, !lock.withLock({ retired }),
+                          ProcessInfo.processInfo.systemUptime < frameDeadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                        resolvedSize = screen?.size
+                    }
+                }
+                guard screenValid, let size = resolvedSize, let dimensions = fresh.dimensions,
                       Self.captureMatchesDisplay(size, display: dimensions) else {
                     fresh.close(); throw USBPreparationFailure(.identityMismatch, "USB display/capture identity or dimensions changed")
                 }
                 lock.withLock {
                     guard !retired else { fresh.close(); return }
                     boundSize = size
+                    becameReady = true
+                    failedAt = nil
                     readiness = .ready
                     preparationFailure = nil
                 }
@@ -527,6 +588,7 @@ final class USBDeviceInput {
         lock.withLock {
             let failure = USBPreparationFailure(error)
             readiness = failure.readiness; preparationFailure = failure; admission.clearWindow()
+            failedAt = ProcessInfo.processInfo.systemUptime
             client?.close()
         }
     }
@@ -850,4 +912,34 @@ final class USBWheelGate {
     func isCurrent(_ token: UUID) -> Bool { lock.withLock { active == token } }
     func finish(_ token: UUID) { lock.withLock { if active == token { active = nil } } }
     func cancel() { lock.withLock { active = nil } }
+}
+
+/// Bounds automatic wake/unlock re-preparation to pre-session readiness gates
+/// (zero commands ever dispatched) and prevents retry loops on landscape or
+/// unrecognized animated lock screens.
+struct USBWakeRecoveryGate {
+    private var unconfirmedUnlockedRetries: Set<UUID> = []
+
+    mutating func reset(captureID: UUID) {
+        unconfirmedUnlockedRetries.remove(captureID)
+    }
+
+    mutating func permitsRetry(captureID: UUID, becameReady: Bool, reason: USBPreparationFailure.Reason?,
+                               failedAt: TimeInterval?, frameRestored: Bool,
+                               unlockedFrameAt: TimeInterval? = nil, now: TimeInterval) -> Bool {
+        guard !becameReady, let reason else { return false }
+        if frameRestored {
+            unconfirmedUnlockedRetries.remove(captureID)
+        }
+        switch reason {
+        case .deviceLocked, .displayUnavailable, .connectionUnavailable, .timedOut:
+            if frameRestored { return true }
+            guard let failedAt, let unlockedFrameAt,
+                  now - unlockedFrameAt <= 5.0, now - failedAt >= 1.0,
+                  unconfirmedUnlockedRetries.insert(captureID).inserted else { return false }
+            return true
+        default:
+            return false
+        }
+    }
 }
