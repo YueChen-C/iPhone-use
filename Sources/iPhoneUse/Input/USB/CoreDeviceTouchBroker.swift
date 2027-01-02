@@ -192,15 +192,66 @@ enum CoreDeviceTouchBroker {
         }
     }
 
+    static let acquisitionRetryDelays: [TimeInterval] = [0.35, 0.75, 1.5]
+
     // Retry only acquisition. Once a verified session has been handed to the
     // worker, even a matching error must never cause its commands to run again.
-    static func acquire(_ attempt: (_ markStarted: () -> Void) throws -> Void) throws {
+    static func acquire(delays: [TimeInterval] = acquisitionRetryDelays,
+                        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                        _ attempt: (_ markStarted: () -> Void) throws -> Void) throws {
         var started = false
-        do { try attempt { started = true } }
-        catch let failure as USBPreparationFailure where !started && failure.reason == .connectionUnavailable {
-            Thread.sleep(forTimeInterval: 0.35)
-            try attempt { started = true }
+        var remaining = delays[...]
+        while true {
+            do {
+                try attempt { started = true }
+                return
+            } catch let failure as USBPreparationFailure
+                where !started && failure.reason == .connectionUnavailable && !remaining.isEmpty {
+                let delay = remaining.removeFirst()
+                if delay > 0 { sleep(delay) }
+            }
         }
+    }
+
+    private static func snapshotMentionsUDID(_ info: xpc_object_t, targetUDID: String) -> Bool {
+        let raw = xpc_copy_description(info)
+        defer { free(raw) }
+        let text = String(cString: raw)
+        if text.range(of: targetUDID, options: .caseInsensitive) != nil { return true }
+        let compact = targetUDID.replacingOccurrences(of: "-", with: "")
+        return !compact.isEmpty && text.range(of: compact, options: .caseInsensitive) != nil
+    }
+
+    static func matchDeviceSnapshot(_ devices: xpc_object_t,
+                                    targetUDID: String) throws -> (identifier: String, dialect: Dialect) {
+        guard xpc_get_type(devices) == XPC_TYPE_ARRAY else {
+            throw USBPreparationFailure(.identityUnavailable, "USB broker snapshot list is invalid")
+        }
+        var matches: [(identifier: String, dialect: Dialect)] = []
+        var sawMalformedTarget = false
+        xpc_array_apply(devices) { _, device in
+            guard xpc_get_type(device) == XPC_TYPE_DICTIONARY,
+                  let info = xpc_dictionary_get_value(device, "deviceInfo") else { return true }
+            if let identity = deviceIdentity(info) {
+                guard identity.udid == targetUDID else { return true }
+                if let key = xpc_dictionary_get_value(info, "identifier"),
+                   xpc_get_type(key) == XPC_TYPE_UUID, let bytes = xpc_uuid_get_bytes(key) {
+                    matches.append((NSUUID(uuidBytes: bytes).uuidString, identity.dialect))
+                } else {
+                    sawMalformedTarget = true
+                }
+            } else if snapshotMentionsUDID(info, targetUDID: targetUDID) {
+                sawMalformedTarget = true
+            }
+            return true
+        }
+        if sawMalformedTarget || matches.count > 1 {
+            throw USBPreparationFailure(.identityUnavailable, "USB broker snapshot has no unique match in a supported layout")
+        }
+        guard let match = matches.first else {
+            throw USBPreparationFailure(.connectionUnavailable, "CoreDevice broker has not published the connected USB device yet")
+        }
+        return match
     }
 
     typealias SessionBody = (xpc_connection_t, DispatchQueue, String, String, Dialect) throws -> Void
@@ -276,20 +327,7 @@ enum CoreDeviceTouchBroker {
             defer { free(description) }
             throw AXDTX.Failure("Broker check-in unavailable: \(String(cString: description)); no touch sent")
         }
-        var matches: [(identifier: String, dialect: Dialect)] = []
-        xpc_array_apply(devices) { _, device in
-            if xpc_get_type(device) == XPC_TYPE_DICTIONARY,
-               let info = xpc_dictionary_get_value(device, "deviceInfo"),
-               let identity = deviceIdentity(info), identity.udid == targetUDID,
-               let key = xpc_dictionary_get_value(info, "identifier"),
-               xpc_get_type(key) == XPC_TYPE_UUID, let bytes = xpc_uuid_get_bytes(key) {
-                matches.append((NSUUID(uuidBytes: bytes).uuidString, identity.dialect))
-            }
-            return true
-        }
-        guard matches.count == 1, let (deviceIdentifier, dialect) = matches.first else {
-            throw USBPreparationFailure(.identityUnavailable, "USB broker snapshot has no unique match in a supported layout")
-        }
+        let (deviceIdentifier, dialect) = try matchDeviceSnapshot(devices, targetUDID: targetUDID)
         // Fulfilment arrives on an endpoint, not as the action reply (which is
         // delayed until release). Keep our listener/peers alive for the sockets.
         let fulfilled = DispatchSemaphore(value: 0)

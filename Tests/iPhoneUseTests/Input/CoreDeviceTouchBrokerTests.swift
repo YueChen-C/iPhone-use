@@ -56,27 +56,110 @@ final class CoreDeviceTouchBrokerTests: XCTestCase {
     func testConnectionRetryStopsBeforeAnyReplay() throws {
         let transient = USBPreparationFailure(.connectionUnavailable, "1011")
         var tries = 0
-        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire { _ in tries += 1; throw transient })
-        XCTAssertEqual(tries, 2)
+        var sleeps: [TimeInterval] = []
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire(sleep: { sleeps.append($0) }) { _ in
+            tries += 1
+            throw transient
+        })
+        XCTAssertEqual(tries, 1 + CoreDeviceTouchBroker.acquisitionRetryDelays.count)
+        XCTAssertEqual(sleeps, CoreDeviceTouchBroker.acquisitionRetryDelays)
         tries = 0
-        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire { started in started(); tries += 1; throw transient })
+        sleeps.removeAll()
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire(sleep: { sleeps.append($0) }) { started in
+            started()
+            tries += 1
+            throw transient
+        })
         XCTAssertEqual(tries, 1)
+        XCTAssertTrue(sleeps.isEmpty)
     }
 
-    func testTransientAcquisitionCanRecoverButLockedDeviceDoesNotRetry() throws {
+    func testTransientAcquisitionCanRecoverAcrossMultiStepBackoffButLockedDeviceDoesNotRetry() throws {
         var attempts = 0
-        try CoreDeviceTouchBroker.acquire { started in
+        var sleeps: [TimeInterval] = []
+        try CoreDeviceTouchBroker.acquire(sleep: { sleeps.append($0) }) { started in
             attempts += 1
-            if attempts == 1 { throw USBPreparationFailure(.connectionUnavailable, "4011") }
+            if attempts < 4 { throw USBPreparationFailure(.connectionUnavailable, "4011") }
             started()
         }
-        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(attempts, 4)
+        XCTAssertEqual(sleeps, [0.35, 0.75, 1.5])
         attempts = 0
-        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire { _ in
+        sleeps.removeAll()
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire(sleep: { sleeps.append($0) }) { _ in
             attempts += 1
             throw USBPreparationFailure(.deviceLocked, "10003")
         })
         XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(sleeps.isEmpty)
+    }
+
+    func testSnapshotMatchingRetriesMissingDeviceDuringEnumerationButFailsClosedOnAmbiguousOrMalformedTarget() throws {
+        let targetUDID = "00008130-000539300288001C"
+        let peerUDID = "00008101-0018242C3400001E"
+        let targetUUID = UUID()
+        func snapshotEntry(udid: String, uuid: UUID? = UUID(), conflictingUDID: String? = nil) -> xpc_object_t {
+            let info = xpc_dictionary_create(nil, nil, 0)
+            if let uuid { xpc_dictionary_set_value(info, "identifier", uuidObject(uuid)) }
+            let descriptor = xpc_dictionary_create(nil, nil, 0)
+            xpc_dictionary_set_string(descriptor, "key", "udid")
+            let item = xpc_dictionary_create(nil, nil, 0)
+            xpc_dictionary_set_value(item, "descriptorIdentifier", descriptor)
+            xpc_dictionary_set_string(item, "value", udid)
+            let values = xpc_array_create(nil, 0)
+            xpc_array_append_value(values, item)
+            xpc_dictionary_set_value(info, "values", values)
+            if let conflictingUDID { xpc_dictionary_set_string(info, "udid", conflictingUDID) }
+            let device = xpc_dictionary_create(nil, nil, 0)
+            xpc_dictionary_set_value(device, "deviceInfo", info)
+            return device
+        }
+
+        let onlyPeer = xpc_array_create(nil, 0)
+        xpc_array_append_value(onlyPeer, snapshotEntry(udid: peerUDID))
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.matchDeviceSnapshot(onlyPeer, targetUDID: targetUDID)) { error in
+            XCTAssertEqual((error as? USBPreparationFailure)?.reason, .connectionUnavailable)
+        }
+
+        var attempts = 0
+        try CoreDeviceTouchBroker.acquire(sleep: { _ in }) { markStarted in
+            attempts += 1
+            let list = xpc_array_create(nil, 0)
+            xpc_array_append_value(list, snapshotEntry(udid: peerUDID))
+            if attempts >= 3 {
+                xpc_array_append_value(list, snapshotEntry(udid: targetUDID, uuid: targetUUID))
+            }
+            let match = try CoreDeviceTouchBroker.matchDeviceSnapshot(list, targetUDID: targetUDID)
+            XCTAssertEqual(match.identifier, targetUUID.uuidString)
+            XCTAssertEqual(match.dialect, .actionIdentifier)
+            markStarted()
+        }
+        XCTAssertEqual(attempts, 3)
+
+        // Duplicate entries for the target UDID must fail closed without retrying.
+        let duplicate = xpc_array_create(nil, 0)
+        xpc_array_append_value(duplicate, snapshotEntry(udid: targetUDID, uuid: UUID()))
+        xpc_array_append_value(duplicate, snapshotEntry(udid: targetUDID, uuid: UUID()))
+        var duplicateAttempts = 0
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire(sleep: { _ in }) { _ in
+            duplicateAttempts += 1
+            _ = try CoreDeviceTouchBroker.matchDeviceSnapshot(duplicate, targetUDID: targetUDID)
+        }) { error in
+            XCTAssertEqual((error as? USBPreparationFailure)?.reason, .identityUnavailable)
+        }
+        XCTAssertEqual(duplicateAttempts, 1)
+
+        // Conflicting/malformed target metadata (including compact serial) must fail closed without retrying.
+        let malformed = xpc_array_create(nil, 0)
+        xpc_array_append_value(malformed, snapshotEntry(udid: "00008130000539300288001c", uuid: nil))
+        var malformedAttempts = 0
+        XCTAssertThrowsError(try CoreDeviceTouchBroker.acquire(sleep: { _ in }) { _ in
+            malformedAttempts += 1
+            _ = try CoreDeviceTouchBroker.matchDeviceSnapshot(malformed, targetUDID: targetUDID)
+        }) { error in
+            XCTAssertEqual((error as? USBPreparationFailure)?.reason, .identityUnavailable)
+        }
+        XCTAssertEqual(malformedAttempts, 1)
     }
 
     func testCoreDeviceErrorEvidence() {
