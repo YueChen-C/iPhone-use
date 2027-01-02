@@ -3,8 +3,11 @@ import Foundation
 
 func log(_ message: String) {
     let stamp = ISO8601DateFormatter.string(
-        from: Date(), timeZone: .current, formatOptions: [.withTime, .withColonSeparatorInTime])
-    FileHandle.standardError.write(Data("[\(stamp)] \(message)\n".utf8))
+        from: Date(), timeZone: .current,
+        formatOptions: [.withFullDate, .withTime, .withDashSeparatorInDate, .withColonSeparatorInTime])
+    let entry = "[\(stamp)] \(message)\n"
+    try? FileHandle.standardError.write(contentsOf: Data(entry.utf8))
+    DiagnosticLog.shared.append(entry)
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
