@@ -156,8 +156,29 @@ enum NativeDDIInspection {
         var subscription: UnsafeMutableRawPointer?
         try check(subscribe({ _, _ in }, 0, 0, nil, &subscription), "DDI USB discovery")
         defer { if let subscription { _ = unsubscribe(subscription) } }
-        CFRunLoopRunInMode(.defaultMode, 1, false)
-        guard let devices = list()?.takeRetainedValue() else { throw DDIManagementError("DDI device list unavailable") }
+        let discoveryRetryDelays: [TimeInterval] = retrySessionStart ? [0.35, 0.75, 1.5] : []
+        var remainingDelays = discoveryRetryDelays[...]
+        var resolvedDevices: CFArray?
+        while true {
+            CFRunLoopRunInMode(.defaultMode, 1, false)
+            guard let candidate = list()?.takeRetainedValue() else {
+                throw DDIManagementError("DDI device list unavailable")
+            }
+            var count = 0
+            for index in 0..<CFArrayGetCount(candidate) {
+                if let device = CFArrayGetValueAtIndex(candidate, index), interface(device) == 1,
+                   sameIdentity(identifier(device)?.takeRetainedValue() as String?, canonicalID) {
+                    count += 1
+                }
+            }
+            if count == 0, !remainingDelays.isEmpty {
+                Thread.sleep(forTimeInterval: remainingDelays.removeFirst())
+                continue
+            }
+            resolvedDevices = candidate
+            break
+        }
+        guard let devices = resolvedDevices else { throw DDIManagementError("DDI device list unavailable") }
         return try withExtendedLifetime(devices) {
             var matches: [UnsafeRawPointer] = []
             for index in 0..<CFArrayGetCount(devices) {
